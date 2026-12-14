@@ -8,8 +8,46 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: تنزيل المستودع
-        uses: actions/checkout@v7.0.1
+      # ١) أول خطوة قبل أي Java أو Dart: نقرا version.json ونتأكد من بصمة الكود.
+      #    لو البصمة مش مطابقة، الشغل كله بيقف هنا فورًا — مستحيل يتبني شجرة مش متوقعة.
+      - name: تنزيل الكود والتحقق من البصمة
+        run: |
+          set -euo pipefail
+          META="$(mktemp)"
+          curl -fsSL "https://american2026.web.app/version.json?t=$(date +%s)" -o "$META"
+          cat "$META"
+          VER="$(python3 -c "import json,sys;print(json.load(open('$META'))['webVersion'])")"
+          SRC="$(python3 -c "import json,sys;print(json.load(open('$META'))['source'])")"
+          WANT="$(python3 -c "import json,sys;print(json.load(open('$META'))['sourceSha256'])")"
+          test -n "$VER" && test -n "$SRC" && test -n "$WANT"
+          echo "الإصدار المنشور: $VER"
+          echo "ملف الكود: $SRC"
+          echo "البصمة المطلوبة: $WANT"
+          curl -fsSL "https://american2026.web.app$SRC?t=$(date +%s)" -o /tmp/src.zip
+          GOT="$(sha256sum /tmp/src.zip | cut -d' ' -f1)"
+          echo "البصمة اللي نزلت: $GOT"
+          if [ "$GOT" != "$WANT" ]; then
+            echo "::error::بصمة الكود مش مطابقة — البناء وقف قبل أي تجهيز. المتوقع $WANT واللي نزل $GOT"
+            exit 1
+          fi
+          rm -rf /tmp/proj && mkdir -p /tmp/proj
+          unzip -q /tmp/src.zip -d /tmp/proj
+          PUB="$(find /tmp/proj -maxdepth 3 -name pubspec.yaml -print -quit)"
+          test -n "$PUB"
+          DIR="$(dirname "$PUB")"
+          # ٣) اسم الملف الناتج من الكود نفسه مش من الرابط — ونتأكد إنه نفس إصدار version.json
+          INNER="$(grep '^version:' "$PUB" | sed 's/version: *//' | cut -d+ -f1)"
+          CODE="$(grep -o 'kAppVersionCode = [0-9]*' "$DIR/lib/main.dart" | grep -o '[0-9]*')"
+          echo "إصدار الكود: $INNER (كود $CODE)"
+          if [ "$INNER" != "$VER" ]; then
+            echo "::error::إصدار الكود ($INNER) مش مطابق للإصدار المنشور ($VER) — البناء وقف."
+            exit 1
+          fi
+          {
+            echo "PROJECT_DIR=$DIR"
+            echo "APP_VERSION=$INNER"
+            echo "APP_CODE=$CODE"
+          } >> "$GITHUB_ENV"
 
       - name: تجهيز جافا 17
         uses: actions/setup-java@v6.3.0
@@ -24,41 +62,17 @@ jobs:
           channel: stable
           cache: true
 
-      - name: فك ضغط المشروع وتحديد فولدر البناء
-        run: |
-          set -e
-          ZIP="$(ls -1 *.zip | head -n 1)"
-          echo "الملف المضغوط: $ZIP"
-          test -n "$ZIP"
-          rm -rf _src && mkdir -p _src
-          unzip -q "$ZIP" -d _src
-          PUB="$(find _src -maxdepth 3 -name pubspec.yaml -print -quit)"
-          test -n "$PUB"
-          DIR="$(dirname "$PUB")"
-          echo "فولدر المشروع: $DIR"
-          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
-
-      - name: معلومات التشخيص
-        run: |
-          java -version || true
-          flutter --version || true
-          flutter doctor -v || true
-
       - name: تجهيز أدوات أندرويد المطلوبة
         run: |
           set +e
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}"
-          echo "ANDROID SDK: $SDK"
           SM="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1)"
-          echo "sdkmanager: $SM"
           if [ -n "$SM" ]; then
             yes | "$SM" --licenses > /dev/null 2>&1
             "$SM" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" || true
           fi
           exit 0
 
-      # إعدادات الذاكرة في المشروع مضبوطة على جهاز صغير (Xmx1200m + kotlin in-process).
-      # على السيرفر بنرفعها — الإعدادات اللي تحت بتغلب اللي فوق في نفس الملف.
       - name: ضبط ذاكرة Gradle للسيرفر
         run: |
           cat >> "$PROJECT_DIR/android/gradle.properties" <<'P'
@@ -68,45 +82,44 @@ jobs:
           kotlin.compiler.execution.strategy=daemon
           P
           rm -f "$PROJECT_DIR/android/local.properties"
-          echo "--- gradle.properties ---"; cat "$PROJECT_DIR/android/gradle.properties"
 
       - name: تحميل المكتبات
         run: cd "$PROJECT_DIR" && flutter pub get
 
       - name: بناء APK release (arm64)
-        id: release
-        continue-on-error: true
         run: |
           set -o pipefail
           cd "$PROJECT_DIR"
           flutter build apk --release --target-platform android-arm64 2>&1 | tee /tmp/build-release.log
-          echo "RELEASE_EXIT=${PIPESTATUS[0]}" >> "$GITHUB_ENV"
 
-      - name: طباعة سبب الفشل كامل
-        if: steps.release.outcome == 'failure'
+      - name: تجهيز ملف واحد مسطّح باسم إصدار الكود
         run: |
-          echo "::error::فشل بناء الـrelease — آخر 300 سطر من السجل:"
-          tail -n 300 /tmp/build-release.log || true
+          set -euo pipefail
+          mkdir -p /tmp/out
+          APK="$PROJECT_DIR/build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK"
+          NAME="american-maintenance-$APP_VERSION.apk"
+          cp "$APK" "/tmp/out/$NAME"
+          # تأكيد أخير: رقم النسخة والكود اللي جوه الـAPK نفسه لازم يطابقوا الكود اللي بنيناه
+          AAPT="$(ls "$ANDROID_SDK_ROOT"/build-tools/*/aapt2 2>/dev/null | tail -n 1 || true)"
+          if [ -n "$AAPT" ]; then
+            "$AAPT" dump badging "/tmp/out/$NAME" | head -n 1
+            "$AAPT" dump badging "/tmp/out/$NAME" | head -n 1 | grep -q "versionName='$APP_VERSION'" || { echo "::error::الإصدار داخل الـAPK مش $APP_VERSION"; exit 1; }
+            "$AAPT" dump badging "/tmp/out/$NAME" | head -n 1 | grep -q "versionCode='$APP_CODE'" || { echo "::error::رقم الكود داخل الـAPK مش $APP_CODE"; exit 1; }
+          fi
+          sha256sum "/tmp/out/$NAME" | tee /tmp/out/sha256.txt
 
-      - name: بناء APK debug (بديل مضمون)
-        if: steps.release.outcome == 'failure'
-        run: |
-          set -o pipefail
-          cd "$PROJECT_DIR"
-          flutter build apk --debug --target-platform android-arm64 2>&1 | tee /tmp/build-debug.log
-
-      - name: عرض الملفات الناتجة
-        if: always()
-        run: |
-          ls -la "$PROJECT_DIR/build/app/outputs/flutter-apk/" || true
-
-      - name: رفع الـAPK
-        if: always()
+      - name: رفع الـAPK كـartifact
         uses: actions/upload-artifact@v7.0.2
         with:
           name: american-maintenance-apk
-          path: |
-            ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/*.apk
-            /tmp/build-release.log
-            /tmp/build-debug.log
+          path: /tmp/out/american-maintenance-${{ env.APP_VERSION }}.apk
+          if-no-files-found: error
+
+      - name: رفع سجل البناء عند الفشل فقط
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: build-log
+          path: /tmp/build-release.log
           if-no-files-found: warn
