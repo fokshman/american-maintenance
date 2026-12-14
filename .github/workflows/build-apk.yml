@@ -1,1 +1,58 @@
+name: بناء APK
 
+# يشتغل يدويًا: تبويب Actions ← «بناء APK» ← Run workflow.
+# الطريقة: تحط ملف المشروع المضغوط (american-maintenance-source.zip) في جذر المستودع،
+# والـworkflow يفك ضغطه ويبني الـAPK ويرفعه كـartifact.
+on:
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: تنزيل المستودع
+        uses: actions/checkout@v7.0.1
+
+      - name: تجهيز جافا 17
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: تجهيز فلاتر 3.50.3
+        uses: subosito/flutter-action@v2.24.0
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      # unzip متسطّب أصلًا على ubuntu-latest (إصدار 6.0) — مفيش أي تسطيب إضافي.
+      - name: فك ضغط المشروع وتحديد فولدر البناء
+        run: |
+          set -e
+          ZIP="$(ls -1 *.zip | head -n 1)"
+          echo "الملف المضغوط: $ZIP"
+          test -n "$ZIP"
+          rm -rf _src && mkdir -p _src
+          unzip -q "$ZIP" -d _src
+          PUB="$(find _src -maxdepth 3 -name pubspec.yaml -print -quit)"
+          test -n "$PUB"
+          DIR="$(dirname "$PUB")"
+          echo "فولدر المشروع: $DIR"
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+
+      - name: مسح مسارات الجهاز القديمة
+        run: rm -f "$PROJECT_DIR/android/local.properties"
+
+      - name: تحميل المكتبات
+        run: cd "$PROJECT_DIR" && flutter pub get
+
+      - name: بناء APK لمعمارية arm64
+        run: cd "$PROJECT_DIR" && flutter build apk --release --target-platform android-arm64
+
+      - name: رفع ملف الـAPK
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: american-maintenance-apk
+          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
