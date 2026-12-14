@@ -2,13 +2,20 @@ name: بناء APK
 
 on:
   workflow_dispatch:
+  schedule:
+    # كل ساعتين: 20 */2 * * * — يعني 00:20 و02:20 و04:20 UTC ... = 02:20 و04:20 بتوقيت القاهرة (UTC+2)، وبعدها بساعة في التوقيت الصيفي (UTC+3)
+    - cron: '20 */2 * * *'
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
   build-apk:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      # ١) أول خطوة قبل أي Java أو Dart: نقرا version.json ونتأكد من بصمة الكود.
+      # ١) نقرا version.json ونتأكد من بصمة الكود.
       #    لو البصمة مش مطابقة، الشغل كله بيقف هنا فورًا — مستحيل يتبني شجرة مش متوقعة.
       - name: تنزيل الكود والتحقق من البصمة
         run: |
@@ -35,7 +42,7 @@ jobs:
           PUB="$(find /tmp/proj -maxdepth 3 -name pubspec.yaml -print -quit)"
           test -n "$PUB"
           DIR="$(dirname "$PUB")"
-          # ٣) اسم الملف الناتج من الكود نفسه مش من الرابط — ونتأكد إنه نفس إصدار version.json
+          # اسم الملف الناتج من الكود نفسه مش من الرابط — ونتأكد إنه نفس إصدار version.json
           INNER="$(grep '^version:' "$PUB" | sed 's/version: *//' | cut -d+ -f1)"
           CODE="$(grep -o 'kAppVersionCode = [0-9]*' "$DIR/lib/main.dart" | grep -o '[0-9]*')"
           echo "إصدار الكود: $INNER (كود $CODE)"
@@ -47,15 +54,43 @@ jobs:
             echo "PROJECT_DIR=$DIR"
             echo "APP_VERSION=$INNER"
             echo "APP_CODE=$CODE"
+            echo "SKIP=0"
           } >> "$GITHUB_ENV"
 
+      # ٢) البوابة: لو الـartifact بتاع نفس الإصدار موجود بالفعل، البناء بيخرج بنجاح بدون أي شغل.
+      #    ده اللي بيخلي التشغيل اليومي المجدول ما يبنيش نفس النسخة كل يوم.
+      - name: هل النسخة دي اتبنت قبل كده؟
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          NAME="american-maintenance-apk-$APP_VERSION"
+          echo "بندور على artifact باسم: $NAME"
+          CODE_HTTP="$(curl -s -o /tmp/arts.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts?name=$NAME&per_page=1" || true)"
+          echo "HTTP $CODE_HTTP"
+          if [ "$CODE_HTTP" != "200" ]; then
+            echo "مش قادر أتأكد من الـartifacts (HTTP $CODE_HTTP) — هكمّل بناء عادي."
+            exit 0
+          fi
+          COUNT="$(python3 -c "import json;print(json.load(open('/tmp/arts.json')).get('total_count',0))")"
+          echo "عدد النتائج: $COUNT"
+          if [ "$COUNT" -gt 0 ]; then
+            echo "SKIP=1" >> "$GITHUB_ENV"
+            echo "النسخة $APP_VERSION مبنية قبل كده — البناء اتخطى بنجاح."
+          fi
+
       - name: تجهيز جافا 17
+        if: env.SKIP != '1'
         uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
           java-version: '17'
 
       - name: تجهيز فلاتر 3.50.3
+        if: env.SKIP != '1'
         uses: subosito/flutter-action@v2.24.0
         with:
           flutter-version: '3.50.3'
@@ -63,6 +98,7 @@ jobs:
           cache: true
 
       - name: تجهيز أدوات أندرويد المطلوبة
+        if: env.SKIP != '1'
         run: |
           set +e
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}"
@@ -74,6 +110,7 @@ jobs:
           exit 0
 
       - name: ضبط ذاكرة Gradle للسيرفر
+        if: env.SKIP != '1'
         run: |
           cat >> "$PROJECT_DIR/android/gradle.properties" <<'P'
           org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+HeapDumpOnOutOfMemoryError
@@ -84,15 +121,18 @@ jobs:
           rm -f "$PROJECT_DIR/android/local.properties"
 
       - name: تحميل المكتبات
+        if: env.SKIP != '1'
         run: cd "$PROJECT_DIR" && flutter pub get
 
       - name: بناء APK release (arm64)
+        if: env.SKIP != '1'
         run: |
           set -o pipefail
           cd "$PROJECT_DIR"
           flutter build apk --release --target-platform android-arm64 2>&1 | tee /tmp/build-release.log
 
       - name: تجهيز ملف واحد مسطّح باسم إصدار الكود
+        if: env.SKIP != '1'
         run: |
           set -euo pipefail
           mkdir -p /tmp/out
@@ -109,10 +149,13 @@ jobs:
           fi
           sha256sum "/tmp/out/$NAME" | tee /tmp/out/sha256.txt
 
+      # اسم الـartifact فيه رقم النسخة — عشان ده اللي البوابة بتقراه في التشغيل الجاي.
+      # جواه ملف واحد مسطّح: american-maintenance-<version>.apk
       - name: رفع الـAPK كـartifact
+        if: env.SKIP != '1'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: american-maintenance-apk
+          name: american-maintenance-apk-${{ env.APP_VERSION }}
           path: /tmp/out/american-maintenance-${{ env.APP_VERSION }}.apk
           if-no-files-found: error
 
