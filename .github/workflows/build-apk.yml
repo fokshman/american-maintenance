@@ -176,6 +176,9 @@ jobs:
         if: env.SKIP != '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # مفيش actions/checkout في الـworkflow، فـgh ماعندهوش git remote يعرف منه المستودع.
+          # السطر ده هو اللي بيقول له المستودع، ومن غيره الخطوة بتفشل بـ«could not determine base repo».
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG="v$APP_VERSION"
