@@ -72,6 +72,84 @@ jobs:
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts?name=$NAME&per_page=1" || true)"
           echo "HTTP $CODE_HTTP"
           if [ "$CODE_HTTP" != "200" ]; then
+          echo "مش قادر أتأكد من الـartifacts (HTTP $CODE_HTTP) — هكمّل بناء عادي."
+            exit 0
+          fi
+          COUNT="$(python3 -c "import json;print(json.load(open('/tmp/arts.json')).get('total_count',0))")"
+          echo "عدد النتائج: $COUNT"
+          if [ "$COUNT" -gt 0 ]; then
+            echo "SKIP=1" >> "$GITHUB_ENV"
+            echo "النسخة $APP_VERSION مبنية قبل كده — البناء اتخطى بنجاح."
+          fi
+
+      - name: تجهيز جافا 17
+        if: env.SKIP != '1'
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: تجهيز فلاتر 3.50.3
+        if: env.SKIP != '1'
+        uses: subosito/flutter-action@v2.24.0
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: تجهيز أدوات أندرويد المطلوبة
+        if: env.SKIP != '1'
+        run: |
+          set +e
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}"
+          SM="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1)"
+          if [ -n "$SM" ]; then
+            yes | "$SM" --licenses > /dev/null 2>&1
+            "$SM" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" || true
+          fi
+          exit 0
+
+      - name: ضبط ذاكرة Gradle للسيرفر
+        if: env.SKIP != '1'
+        run: |
+          cat >> "$PROJECT_DIR/android/gradle.properties" <<'P'
+          org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+HeapDumpOnOutOfMemoryError
+          org.gradle.workers.max=2
+          org.gradle.parallel=false
+          kotlin.compiler.execution.strategy=daemon
+          P
+          rm -f "$PROJECT_DIR/android/local.properties"
+
+      - name: تحميل المكتبات
+        if: env.SKIP != '1'
+        run: cd "$PROJECT_DIR" && flutter pub get
+
+      - name: بناء APK release (arm64)
+        if: env.SKIP != '1'
+        run: |
+          set -o pipefail
+          cd "$PROJECT_DIR"
+          # --obfuscate --split-debug-info بيشيلوا جداول الرموز من الـAPK (حجم أقل)،
+          # والرموز بتتحفظ في build/symbols وبتترفع artifact لوحدها عشان تتبقى مقروءة.
+          flutter build apk --release --target-platform android-arm64 \
+            --obfuscate --split-debug-info=build/symbols 2>&1 | tee /tmp/build-release.log
+
+      - name: تجهيز ملف واحد مسطّح باسم إصدار الكود
+        if: env.SKIP != '1'
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/out
+          APK="$PROJECT_DIR/build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK"
+          NAME="american-maintenance-$APP_VERSION.apk"
+          cp "$APK" "/tmp/out/$NAME"
+          # تأكيد أخير: رقم النسخة والكود اللي جوه الـAPK نفسه لازم يطابقوا الكود اللي بنيناه
+          AAPT="$(ls "$ANDROID_SDK_ROOT"/build-tools/*/aapt2 2>/dev/null | tail -n 1 || true)"
+          if [ -n "$AAPT" ]; then
+            "$AAPT" dump badging "/tmp/out/$NAME" | head -n 1
+            "$AAPT" dump badging "/tmp/out/$NAME" | head -n 1 | grep -q "versionName='$APP_VERSION'" || { echo "::error::الإصدار داخل الـAPK مش $APP_VERSION"; exit 1; }
+            "$AAPT" dump badging "/tmp/out/$NAME" | head -n 1 | grep -q "versionCode='$APP_CODE'" || { echo "::error::رقم الكود داخل الـAPK مش $APP_CODE"; exit 1; }
+          fi
           sha256sum "/tmp/out/$NAME" | tee /tmp/out/sha256.txt
 
       # اسم الـartifact فيه رقم النسخة — عشان ده اللي البوابة بتقراه في التشغيل الجاي.
