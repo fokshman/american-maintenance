@@ -1,0 +1,892 @@
+rules_version = '2';
+service cloud.firestore {
+match /databases/{database}/documents {
+function signedIn() { return request.auth != null; }
+function geoOk() {
+return !('geo' in request.resource.data) || (
+request.resource.data.geo is map
+&& request.resource.data.geo.keys().hasOnly(['lat', 'lon', 'label'])
+&& request.resource.data.geo.lat is number && request.resource.data.geo.lat >= -90 && request.resource.data.geo.lat <= 90
+&& request.resource.data.geo.lon is number && request.resource.data.geo.lon >= -180 && request.resource.data.geo.lon <= 180
+&& (!('label' in request.resource.data.geo) || (request.resource.data.geo.label is string && request.resource.data.geo.label.size() <= 120))
+);
+}
+function isMainAdmin() {
+return signedIn() && request.auth.token.email == 'mahdyuber@gmail.com';
+}
+function profile() {
+return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+}
+function activeStaff() {
+return signedIn() && !isMainAdmin()
+&& exists(/databases/$(database)/documents/users/$(request.auth.uid))
+&& profile().active == true
+&& profile().role == 'branch'
+&& request.auth.token.email == profile().username + '@staff.american2026.invalid'
+&& profile().displayName is string
+&& profile().branchId is string
+&& profile().branchId.size() > 0;
+}
+function canUseBranch(branchId) {
+return isMainAdmin() || (activeStaff() && profile().branchId == branchId);
+}
+function canReadOrder(data) {
+return isMainAdmin() || (activeStaff() && !isTechAccount() && data.branchId == profile().branchId && data.photosSecured == true);
+}
+
+function isTechAccount() {
+return signedIn() && !isMainAdmin() && activeStaff() && profile().get('perms', {}).get('techMode', false) == true;
+}
+function techOwnsOrder(data) {
+return isTechAccount() && request.auth.uid != '' && data.get('technicianUid', '') == request.auth.uid;
+}
+function techOpenOrder(data) {
+return !(data.get('status', '') in ['تم الإصلاح', 'في انتظار استلام العميل', 'جاهز للتسليم', 'تم التسليم', 'تم التسليم من الورشة', 'ملغي', 'رفض', 'رفض الإصلاح', 'تم الإرسال', 'كشف', 'انتظار التسليم']);
+}
+function perms() { return profile().get('perms', {}); }
+function can(name) { return activeStaff() && perms().get(name, false) == true; }
+match /users/{uid} {
+allow read: if isMainAdmin() || (signedIn() && request.auth.uid == uid);
+allow create, update, delete: if isMainAdmin();
+match /drafts/{did} {
+allow read: if signedIn() && request.auth.uid == uid && (isMainAdmin() || activeStaff());
+allow create, update: if signedIn() && request.auth.uid == uid && (isMainAdmin() || can('createTickets'))
+&& request.resource.data.id == did
+&& request.resource.data.keys().size() <= 40
+&& request.resource.data.savedAt is string;
+allow delete: if signedIn() && request.auth.uid == uid && (isMainAdmin() || activeStaff());
+}
+}
+match /partyLedger/{eid} {
+allow read: if isMainAdmin() || (can('viewFinance') && resource.data.branchId == profile().branchId);
+allow create: if (isMainAdmin() || (can('viewFinance') && request.resource.data.branchId == profile().branchId))
+&& request.resource.data.keys().hasOnly(['partyName','partyPhone','partyKind','direction','amount','reason','at','branchId','createdBy','createdByName','photo'])
+&& request.resource.data.keys().hasAll(['partyName','partyKind','direction','amount','reason','at','branchId','createdBy'])
+&& request.resource.data.partyName is string && request.resource.data.partyName.size() > 0 && request.resource.data.partyName.size() <= 120
+&& (!('partyPhone' in request.resource.data) || (request.resource.data.partyPhone is string && request.resource.data.partyPhone.size() <= 20))
+&& request.resource.data.partyKind in ['client', 'center']
+&& request.resource.data.direction in ['forMe', 'forThem']
+&& request.resource.data.amount is number && request.resource.data.amount > 0 && request.resource.data.amount <= 1000000000
+&& request.resource.data.reason is string && request.resource.data.reason.size() > 0 && request.resource.data.reason.size() <= 300
+&& request.resource.data.at is string
+&& request.resource.data.createdBy == request.auth.uid
+&& (!('photo' in request.resource.data) || (request.resource.data.photo is string && request.resource.data.photo.size() <= 400000));
+allow update: if false;
+allow delete: if isMainAdmin();
+}
+match /branches/{branchId} {
+allow read: if isMainAdmin() || (activeStaff() && profile().branchId == branchId);
+allow create, update, delete: if isMainAdmin();
+}
+match /counters/{counterId} {
+allow read: if isMainAdmin() || activeStaff();
+allow create: if isMainAdmin() || (activeStaff() && can('createTickets'));
+allow update: if isMainAdmin() || (can('createTickets')
+&& request.resource.data.lastNumber is int
+&& resource.data.lastNumber is int
+&& request.resource.data.lastNumber == resource.data.lastNumber + 1
+&& request.resource.data.updatedBy == request.auth.uid
+&& request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastNumber','updatedAt','updatedBy']));
+allow delete: if false;
+}
+function reasonOk(oldD, newD) {
+return oldD.status == newD.status
+|| !(newD.status in ['ملغي', 'رفض', 'رفض الإصلاح', 'قيد الانتظار'])
+|| (newD.get('statusReason', '') is string && newD.get('statusReason', '').trim().size() > 0);
+}
+function historyOk(oldD, newD) {
+return newD.get('statusHistory', []) == oldD.get('statusHistory', [])
+|| (newD.statusHistory is list
+&& newD.statusHistory.size() > oldD.get('statusHistory', []).size()
+&& newD.statusHistory.hasAll(oldD.get('statusHistory', []))
+&& newD.statusHistory[newD.statusHistory.size() - 1]['by'] == profile().displayName
+&& newD.statusHistory[newD.statusHistory.size() - 1]['byUid'] == request.auth.uid);
+}
+match /workOrders/{orderId} {
+allow read: if canReadOrder(resource.data);
+allow read: if techOwnsOrder(resource.data) && techOpenOrder(resource.data);
+allow create: if isMainAdmin() || (can('createTickets')
+&& request.resource.data.ticketNo == orderId
+&& (orderId.matches('BL-[0-9]+') || orderId.matches('^[0-9]+$'))
+&& request.resource.data.branchId == profile().branchId
+&& request.resource.data.createdBranchId == profile().branchId
+&& request.resource.data.assignedBranchId == profile().branchId
+&& request.resource.data.photosSecured == true
+&& request.resource.data.createdBy == request.auth.uid
+&& request.resource.data.createdByName == profile().displayName
+&& request.resource.data.get('createdByEmail', request.auth.token.email) == request.auth.token.email
+&& request.resource.data.lastEditedBy == profile().displayName
+&& request.resource.data.updatedBy == request.auth.uid);
+allow update: if reasonOk(resource.data, request.resource.data) && (isMainAdmin() || (can('editTickets')
+&& resource.data.branchId == profile().branchId
+&& request.resource.data.branchId == resource.data.branchId
+&& request.resource.data.createdBranchId == resource.data.createdBranchId
+&& request.resource.data.assignedBranchId == resource.data.assignedBranchId
+&& request.resource.data.photosSecured == true
+&& request.resource.data.createdBy == resource.data.createdBy
+&& request.resource.data.createdByName == resource.data.createdByName
+&& request.resource.data.get('createdByEmail', '') == resource.data.get('createdByEmail', '')
+&& request.resource.data.created == resource.data.created
+&& request.resource.data.ticketNo == resource.data.ticketNo
+&& request.resource.data.ticketNo == orderId
+&& request.resource.data.id == resource.data.id
+&& request.resource.data.assignmentHistory == resource.data.assignmentHistory
+&& historyOk(resource.data, request.resource.data)
+&& request.resource.data.lastEditedBy == profile().displayName
+&& request.resource.data.updatedBy == request.auth.uid) || (techOwnsOrder(resource.data)
+&& request.resource.data.diff(resource.data).affectedKeys().hasOnly(['techState', 'techClosed', 'techNote', 'techUpdatedAt', 'status', 'statusHistory', 'updated', 'lastEditedBy', 'updatedBy'])
+&& request.resource.data.get('technicianUid', '') == resource.data.get('technicianUid', '')
+&& request.resource.data.get('technician', '') == resource.data.get('technician', '')
+&& request.resource.data.get('technicianCode', '') == resource.data.get('technicianCode', '')
+&& request.resource.data.get('branchId', '') == resource.data.get('branchId', '')
+&& request.resource.data.get('name', '') == resource.data.get('name', '')
+&& request.resource.data.get('phone', '') == resource.data.get('phone', '')
+&& request.resource.data.ticketNo == resource.data.ticketNo
+&& request.resource.data.createdBy == resource.data.createdBy
+&& request.resource.data.get('techState', {}) is map
+&& request.resource.data.get('techState', {}).size() <= 60
+&& request.resource.data.get('techNote', '') is string
+&& request.resource.data.get('techNote', '').size() <= 500
+&& request.resource.data.get('techClosed', false) is bool
+&& request.resource.data.get('techUpdatedAt', '') is string
+&& request.resource.data.statusHistory.hasAll(resource.data.get('statusHistory', []))
+&& request.resource.data.statusHistory.size() <= resource.data.get('statusHistory', []).size() + 1
+&& request.resource.data.lastEditedBy == profile().displayName
+&& request.resource.data.updatedBy == request.auth.uid));
+allow delete: if !(resource.data.status in ['تم الإصلاح','في انتظار استلام العميل','جاهز للتسليم','تم التسليم','تم التسليم من الورشة','ملغي','رفض','رفض الإصلاح','تم الإرسال','كشف','انتظار التسليم','تركيب'])
+      && (isMainAdmin() || (can('deleteTickets') && resource.data.branchId == profile().branchId));
+match /photos/{pid} {
+allow read: if isMainAdmin() || (activeStaff()
+&& get(/databases/$(database)/documents/workOrders/$(orderId)).data.branchId == profile().branchId);
+allow create, update: if isMainAdmin() || (can('editTickets') && !isTechAccount()
+&& get(/databases/$(database)/documents/workOrders/$(orderId)).data.branchId == profile().branchId
+&& pid.matches('^p([1-9]|[1-5][0-9]|60)$')
+&& request.resource.data.data is string
+&& request.resource.data.data.size() <= 300000
+&& request.resource.data.kind in ['pickup', 'repair', 'delivery', 'general']
+&& request.resource.data.by == profile().displayName) || (techOwnsOrder(get(/databases/$(database)/documents/workOrders/$(orderId)).data)
+    && techOpenOrder(get(/databases/$(database)/documents/workOrders/$(orderId)).data)
+    && pid.matches('^p([1-9]|[1-5][0-9]|60)$')
+    && request.resource.data.data is string
+    && request.resource.data.data.size() <= 300000
+    && request.resource.data.kind in ['pickup', 'repair', 'delivery', 'general']
+    && request.resource.data.by == profile().displayName);
+allow delete: if isMainAdmin() || (can('editTickets')
+&& get(/databases/$(database)/documents/workOrders/$(orderId)).data.branchId == profile().branchId);
+}
+match /finance/{docId} {
+allow read: if isMainAdmin() || (can('viewFinance')
+&& get(/databases/$(database)/documents/workOrders/$(orderId)).data.branchId == profile().branchId);
+allow write: if isMainAdmin() || (can('editTickets')
+&& get(/databases/$(database)/documents/workOrders/$(orderId)).data.branchId == profile().branchId);
+}
+}
+match /ledger/{entryId} {
+allow read: if isMainAdmin() || ((can('manageExpenses') || can('viewFinance'))
+&& resource.data.branchId == profile().branchId);
+allow create: if isMainAdmin() || (can('manageExpenses')
+&& request.resource.data.type in ['expense', 'fuel', 'purchase', 'income']
+&& request.resource.data.amount is number && request.resource.data.amount > 0
+&& request.resource.data.category is string && request.resource.data.category.size() <= 100
+&& request.resource.data.branchId == profile().branchId
+&& request.resource.data.createdBy == request.auth.uid
+&& request.resource.data.createdByName == profile().displayName);
+allow update: if isMainAdmin() || (can('manageExpenses')
+&& resource.data.branchId == profile().branchId
+&& request.resource.data.branchId == resource.data.branchId
+&& request.resource.data.createdBy == resource.data.createdBy
+&& request.resource.data.type in ['expense', 'fuel', 'purchase', 'income']
+&& request.resource.data.amount is number && request.resource.data.amount > 0);
+allow delete: if isMainAdmin() || (can('manageExpenses') && resource.data.branchId == profile().branchId);
+match /photos/{pid} {
+allow read: if isMainAdmin() || ((can('manageExpenses') || can('viewFinance'))
+&& get(/databases/$(database)/documents/ledger/$(entryId)).data.branchId == profile().branchId);
+allow create, update: if isMainAdmin() || (can('manageExpenses')
+&& get(/databases/$(database)/documents/ledger/$(entryId)).data.branchId == profile().branchId
+&& pid.matches('^p[1-3]$')
+&& request.resource.data.data is string
+&& request.resource.data.data.size() <= 300000);
+allow delete: if isMainAdmin() || (can('manageExpenses')
+&& get(/databases/$(database)/documents/ledger/$(entryId)).data.branchId == profile().branchId);
+}
+}
+match /expenses/{expenseId} {
+allow read: if isMainAdmin() || ((can('manageExpenses') || can('viewFinance')) && resource.data.branchId == profile().branchId);
+allow create: if isMainAdmin() || (can('manageExpenses')
+&& (request.resource.data.ticketNo.matches('BL-[0-9]+') || request.resource.data.ticketNo.matches('^[0-9]+$'))
+&& request.resource.data.branchId == profile().branchId
+&& request.resource.data.createdBy == request.auth.uid
+&& request.resource.data.createdByName == profile().displayName
+&& request.resource.data.updatedBy == request.auth.uid);
+allow update: if isMainAdmin() || (can('manageExpenses')
+&& resource.data.branchId == profile().branchId
+&& request.resource.data.branchId == resource.data.branchId
+&& request.resource.data.createdBy == resource.data.createdBy
+&& request.resource.data.createdByName == resource.data.createdByName
+&& request.resource.data.updatedBy == request.auth.uid);
+allow delete: if isMainAdmin() || (can('manageExpenses') && resource.data.branchId == profile().branchId);
+}
+function docAccess(d) { return isMainAdmin() || (d.scope == 'customer' && can('editTickets')); }
+match /docs/{docId} {
+allow read: if docAccess(resource.data);
+allow create: if docAccess(request.resource.data)
+&& request.resource.data.keys().hasOnly(['scope', 'ownerKey', 'title', 'createdAt', 'createdBy', 'createdByName', 'pages'])
+&& request.resource.data.scope in ['company', 'customer', 'center']
+&& request.resource.data.title is string && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 80
+&& request.resource.data.ownerKey is string
+&& (request.resource.data.scope == 'company' ? request.resource.data.ownerKey == '' : (request.resource.data.ownerKey.size() > 0 && request.resource.data.ownerKey.size() <= 80))
+&& request.resource.data.createdBy == request.auth.uid
+&& request.resource.data.pages is int && request.resource.data.pages >= 0 && request.resource.data.pages <= 20;
+allow update: if docAccess(resource.data)
+&& request.resource.data.keys().hasOnly(['scope', 'ownerKey', 'title', 'createdAt', 'createdBy', 'createdByName', 'pages'])
+&& request.resource.data.scope == resource.data.scope
+&& request.resource.data.ownerKey == resource.data.ownerKey
+&& request.resource.data.createdBy == resource.data.createdBy
+&& request.resource.data.title is string && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 80
+&& request.resource.data.pages is int && request.resource.data.pages >= 0 && request.resource.data.pages <= 20;
+allow delete: if isMainAdmin();
+match /pages/{pid} {
+allow read, delete: if docAccess(get(/databases/$(database)/documents/docs/$(docId)).data);
+allow create, update: if docAccess(get(/databases/$(database)/documents/docs/$(docId)).data)
+&& pid.matches('^p([1-9]|1[0-9]|20)$')
+&& request.resource.data.keys().hasOnly(['data', 'at'])
+&& request.resource.data.data is string && request.resource.data.data.size() <= 600000;
+}
+}
+match /centerContacts/{contactId} {
+allow read: if isMainAdmin() || activeStaff();
+allow create: if (isMainAdmin() || can('createTickets'))
+&& request.resource.data.keys().hasOnly(['center', 'name', 'phone', 'phone2', 'geo'])
+&& request.resource.data.center is string && request.resource.data.center.size() > 0 && request.resource.data.center.size() <= 80
+&& request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
+&& (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40))
+&& (!('phone2' in request.resource.data) || (request.resource.data.phone2 is string && request.resource.data.phone2.size() <= 40))
+&& geoOk();
+allow update, delete: if isMainAdmin();
+}
+match /centers/{centerId} {
+allow read: if isMainAdmin() || activeStaff();
+allow create, update: if isMainAdmin()
+&& request.resource.data.keys().hasOnly(['name', 'phone', 'geo'])
+&& request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
+&& (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40))
+&& geoOk();
+allow delete: if isMainAdmin();
+}
+match /suppliers/{supplierId} {
+allow read: if isMainAdmin() || activeStaff();
+allow create, update: if isMainAdmin()
+&& request.resource.data.keys().hasOnly(['name', 'phone', 'what', 'notes', 'code', 'geo'])
+&& request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
+&& (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40))
+&& (!('what' in request.resource.data) || (request.resource.data.what is string && request.resource.data.what.size() <= 120))
+&& (!('notes' in request.resource.data) || (request.resource.data.notes is string && request.resource.data.notes.size() <= 300))
+&& geoOk();
+allow delete: if isMainAdmin();
+}
+match /products/{productId} {
+allow read: if isMainAdmin() || activeStaff();
+allow create: if (isMainAdmin() || activeStaff())
+&& request.resource.data.keys().hasOnly(['name', 'type', 'price', 'cost', 'warranty', 'notes', 'status', 'qty', 'unit', 'soldName', 'soldPhone', 'soldPrice', 'soldAt', 'createdAt', 'createdBy', 'code'])
+&& request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
+&& (!('type' in request.resource.data) || (request.resource.data.type is string && request.resource.data.type.size() <= 60))
+&& (!('price' in request.resource.data) || (request.resource.data.price is number && request.resource.data.price >= 0 && request.resource.data.price <= 10000000))
+&& (!('cost' in request.resource.data) || (request.resource.data.cost is number && request.resource.data.cost >= 0 && request.resource.data.cost <= 10000000))
+&& (!('warranty' in request.resource.data) || request.resource.data.warranty is bool)
+&& (!('notes' in request.resource.data) || (request.resource.data.notes is string && request.resource.data.notes.size() <= 300))
+&& (!('status' in request.resource.data) || request.resource.data.status in ['available', 'sold'])
+&& (!('qty' in request.resource.data) || (request.resource.data.qty is number && request.resource.data.qty >= 0 && request.resource.data.qty <= 1000000000))
+&& (!('unit' in request.resource.data) || request.resource.data.unit in ['piece', 'kg'])
+&& (!('soldName' in request.resource.data) || (request.resource.data.soldName is string && request.resource.data.soldName.size() <= 120))
+&& (!('soldPhone' in request.resource.data) || (request.resource.data.soldPhone is string && request.resource.data.soldPhone.size() <= 40))
+&& (!('soldPrice' in request.resource.data) || (request.resource.data.soldPrice is number && request.resource.data.soldPrice >= 0 && request.resource.data.soldPrice <= 10000000))
+&& (!('soldAt' in request.resource.data) || (request.resource.data.soldAt is string && request.resource.data.soldAt.size() <= 40))
+&& (!('createdAt' in request.resource.data) || (request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 40))
+&& (!('createdBy' in request.resource.data) || (request.resource.data.createdBy is string && request.resource.data.createdBy.size() <= 120));
+allow update: if (isMainAdmin() || (activeStaff()
+&& (can('editPrices') || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['price', 'cost']))))
+&& (isMainAdmin() || activeStaff())
+&& request.resource.data.keys().hasOnly(['name', 'type', 'price', 'cost', 'warranty', 'notes', 'status', 'qty', 'unit', 'soldName', 'soldPhone', 'soldPrice', 'soldAt', 'createdAt', 'createdBy', 'code'])
+&& request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
+&& (!('type' in request.resource.data) || (request.resource.data.type is string && request.resource.data.type.size() <= 60))
+&& (!('price' in request.resource.data) || (request.resource.data.price is number && request.resource.data.price >= 0 && request.resource.data.price <= 10000000))
+&& (!('cost' in request.resource.data) || (request.resource.data.cost is number && request.resource.data.cost >= 0 && request.resource.data.cost <= 10000000))
+&& (!('warranty' in request.resource.data) || request.resource.data.warranty is bool)
+&& (!('notes' in request.resource.data) || (request.resource.data.notes is string && request.resource.data.notes.size() <= 300))
+&& (!('status' in request.resource.data) || request.resource.data.status in ['available', 'sold'])
+&& (!('qty' in request.resource.data) || (request.resource.data.qty is number && request.resource.data.qty >= 0 && request.resource.data.qty <= 1000000000))
+&& (!('unit' in request.resource.data) || request.resource.data.unit in ['piece', 'kg'])
+&& (!('soldName' in request.resource.data) || (request.resource.data.soldName is string && request.resource.data.soldName.size() <= 120))
+&& (!('soldPhone' in request.resource.data) || (request.resource.data.soldPhone is string && request.resource.data.soldPhone.size() <= 40))
+&& (!('soldPrice' in request.resource.data) || (request.resource.data.soldPrice is number && request.resource.data.soldPrice >= 0 && request.resource.data.soldPrice <= 10000000))
+&& (!('soldAt' in request.resource.data) || (request.resource.data.soldAt is string && request.resource.data.soldAt.size() <= 40))
+&& (!('createdAt' in request.resource.data) || (request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 40))
+&& (!('createdBy' in request.resource.data) || (request.resource.data.createdBy is string && request.resource.data.createdBy.size() <= 120));
+allow delete: if isMainAdmin();
+match /sales/{sid} {
+allow read: if isMainAdmin() || activeStaff();
+allow create: if (isMainAdmin() || activeStaff())
+&& request.resource.data.keys().hasOnly(['buyerName', 'buyerPhone', 'qty', 'unitPrice', 'total', 'at', 'by', 'listPrice', 'discount', 'cost', 'costTotal', 'profit', 'invoiceNo'])
+&& (!('invoiceNo' in request.resource.data) || (request.resource.data.invoiceNo is string && request.resource.data.invoiceNo.size() <= 40))
+&& request.resource.data.buyerName is string && request.resource.data.buyerName.size() > 0 && request.resource.data.buyerName.size() <= 120
+&& request.resource.data.buyerPhone is string && request.resource.data.buyerPhone.size() <= 40
+&& request.resource.data.qty is number && request.resource.data.qty > 0 && request.resource.data.qty <= 1000000000
+&& request.resource.data.unitPrice is number && request.resource.data.unitPrice >= 0 && request.resource.data.unitPrice <= 10000000
+&& request.resource.data.total is number && request.resource.data.total >= 0
+&& (!('listPrice' in request.resource.data) || (request.resource.data.listPrice is number && request.resource.data.listPrice >= 0 && request.resource.data.listPrice <= 10000000))
+&& (!('discount' in request.resource.data) || (request.resource.data.discount is number && request.resource.data.discount >= -1000000000 && request.resource.data.discount <= 10000000))
+&& (!('cost' in request.resource.data) || (request.resource.data.cost is number && request.resource.data.cost >= 0 && request.resource.data.cost <= 10000000))
+&& (!('costTotal' in request.resource.data) || (request.resource.data.costTotal is number && request.resource.data.costTotal >= 0))
+&& (!('profit' in request.resource.data) || request.resource.data.profit is number)
+&& request.resource.data.at is string && request.resource.data.at.size() <= 40
+&& request.resource.data.by is string && request.resource.data.by.size() <= 120;
+allow update: if false;
+allow delete: if isMainAdmin();
+}
+
+match /purchases/{pid} {
+allow read: if isMainAdmin() || activeStaff();
+allow create: if (isMainAdmin() || activeStaff())
+&& request.resource.data.keys().hasOnly(['qty', 'unitCost', 'at', 'by'])
+&& request.resource.data.qty is number && request.resource.data.qty > 0 && request.resource.data.qty <= 1000000000
+&& request.resource.data.unitCost is number && request.resource.data.unitCost >= 0 && request.resource.data.unitCost <= 10000000
+&& request.resource.data.at is string && request.resource.data.at.size() <= 40
+&& request.resource.data.by is string && request.resource.data.by.size() <= 120;
+allow update: if false;
+allow delete: if isMainAdmin();
+}
+match /photos/{pid} {
+allow read: if isMainAdmin() || activeStaff();
+allow create, update: if (isMainAdmin() || activeStaff())
+&& pid.matches('^p([1-9]|1[0-9]|20)$')
+&& request.resource.data.data is string
+&& request.resource.data.data.size() <= 300000;
+allow delete: if isMainAdmin();
+}
+}
+match /deviceCatalog/{id} {
+allow read: if isMainAdmin() || activeStaff();
+allow create, update: if isMainAdmin() || activeStaff()
+&& request.resource.data.keys().hasOnly(['brand', 'model', 'type', 'by', 'updatedAt', 'barcode', 'details', 'serials', 'lastOrder', 'archived', 'createdAt', 'mergedInto', 'keywords', 'machineName'])
+&& request.resource.data.model is string && request.resource.data.model.size() >= 1 && request.resource.data.model.size() <= 120
+&& request.resource.data.brand is string && request.resource.data.brand.size() <= 120
+&& (!('type' in request.resource.data) || (request.resource.data.type is string && request.resource.data.type.size() <= 120))
+&& (!('machineName' in request.resource.data) || (request.resource.data.machineName is string && request.resource.data.machineName.size() <= 120))
+&& (!('barcode' in request.resource.data) || (request.resource.data.barcode is string && request.resource.data.barcode.size() <= 64))
+&& (!('serials' in request.resource.data) || (request.resource.data.serials is list && request.resource.data.serials.size() <= 200))
+&& (!('details' in request.resource.data) || (request.resource.data.details is string && request.resource.data.details.size() <= 600))
+&& (!('keywords' in request.resource.data) || (request.resource.data.keywords is list && request.resource.data.keywords.size() <= 20))
+&& (!('archived' in request.resource.data) || request.resource.data.archived is bool)
+&& (!('lastOrder' in request.resource.data) || request.resource.data.lastOrder is map)
+&& (!('createdAt' in request.resource.data) || request.resource.data.createdAt is string);
+allow delete: if isMainAdmin();
+match /photos/{photoId} {
+allow read: if isMainAdmin() || activeStaff();
+allow create, update: if isMainAdmin() || activeStaff()
+&& request.resource.data.keys().hasOnly(['data', 'kind', 'note', 'by', 'at', 'bytes'])
+&& request.resource.data.data is string && request.resource.data.data.size() <= 400000
+&& request.resource.data.by is string && request.resource.data.by.size() <= 120;
+allow delete: if isMainAdmin() || activeStaff();
+}
+}
+match /salesInvoices/{id} {
+allow read: if isMainAdmin() || activeStaff();
+allow create: if isMainAdmin() || activeStaff()
+&& request.resource.data.keys().hasOnly(['invoiceNo', 'buyerName', 'buyerPhone', 'partyKey', 'customerId', 'customerCode', 'items', 'subtotal', 'discount', 'total', 'paid', 'collected', 'at', 'by', 'branchId', 'notes', 'returns', 'isReturn', 'returnOf'])
+&& (!('customerId' in request.resource.data) || (request.resource.data.customerId is string && request.resource.data.customerId.size() <= 80))
+&& (!('customerCode' in request.resource.data) || (request.resource.data.customerCode is string && request.resource.data.customerCode.size() <= 40))
+&& request.resource.data.invoiceNo is string && request.resource.data.invoiceNo.size() > 0 && request.resource.data.invoiceNo.size() <= 40
+&& request.resource.data.buyerName is string && request.resource.data.buyerName.size() <= 160
+&& request.resource.data.buyerPhone is string && request.resource.data.buyerPhone.size() <= 40
+&& request.resource.data.total is number && request.resource.data.total >= 0
+&& request.resource.data.at is string && request.resource.data.at.size() <= 40
+&& request.resource.data.by is string && request.resource.data.by.size() <= 120;
+allow update: if isMainAdmin()
+|| (activeStaff() && can('saleInvoiceEdit'))
+|| (activeStaff() && can('saleInvoices')
+&& request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paid', 'collected', 'returns']));
+allow delete: if isMainAdmin();
+}
+match /{path=**}/sales/{sid} {
+allow read: if isMainAdmin() || activeStaff();
+}
+match /devices/{deviceId} {
+allow read: if isMainAdmin() || activeStaff();
+// 0.14.242: أنواع الأجهزة بقت بيانات كاملة — أيقونة وترتيب ومفتاح نشط.
+// الصلاحية زي ما هي (مدير أو موظف نشط)؛ الحقول الجديدة كلها اختيارية فالسجلات القديمة ما تتأثرش.
+allow create, update: if (isMainAdmin() || activeStaff())
+&& request.resource.data.keys().hasOnly(['name', 'brand', 'faults', 'warrantyMonths', 'notes', 'createdAt', 'createdBy', 'icon', 'order', 'active', 'updatedAt', 'updatedBy'])
+&& request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
+&& (!('brand' in request.resource.data) || (request.resource.data.brand is string && request.resource.data.brand.size() <= 60))
+&& (!('faults' in request.resource.data) || (request.resource.data.faults is list && request.resource.data.faults.size() <= 30))
+&& (!('warrantyMonths' in request.resource.data) || (request.resource.data.warrantyMonths is number && request.resource.data.warrantyMonths >= 0 && request.resource.data.warrantyMonths <= 60))
+&& (!('notes' in request.resource.data) || (request.resource.data.notes is string && request.resource.data.notes.size() <= 300))
+&& (!('icon' in request.resource.data) || (request.resource.data.icon is string && request.resource.data.icon.size() > 0 && request.resource.data.icon.size() <= 40))
+&& (!('order' in request.resource.data) || (request.resource.data.order is number && request.resource.data.order >= 0 && request.resource.data.order <= 9999))
+&& (!('active' in request.resource.data) || request.resource.data.active is bool)
+&& (!('updatedAt' in request.resource.data) || (request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 40))
+&& (!('updatedBy' in request.resource.data) || (request.resource.data.updatedBy is string && request.resource.data.updatedBy.size() <= 80));
+allow delete: if isMainAdmin();
+}
+match /technicians/{techId} {
+allow read: if isMainAdmin() || activeStaff();
+allow create, update: if isMainAdmin()
+&& request.resource.data.keys().hasOnly(['name', 'phone', 'address', 'startDate', 'endDate', 'active', 'idPhoto', 'criminalPhoto', 'createdAt', 'updatedAt', 'techCode', 'uid', 'idPhotoBack', 'birthPhoto', 'nationalId', 'idExpiry'])
+&& request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
+&& (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40))
+&& (!('address' in request.resource.data) || (request.resource.data.address is string && request.resource.data.address.size() <= 300))
+&& (!('startDate' in request.resource.data) || (request.resource.data.startDate is string && request.resource.data.startDate.size() <= 40))
+&& (!('endDate' in request.resource.data) || (request.resource.data.endDate is string && request.resource.data.endDate.size() <= 40))
+&& (!('active' in request.resource.data) || request.resource.data.active is bool)
+&& (!('idPhoto' in request.resource.data) || (request.resource.data.idPhoto is string && request.resource.data.idPhoto.size() <= 400000))
+&& (!('criminalPhoto' in request.resource.data) || (request.resource.data.criminalPhoto is string && request.resource.data.criminalPhoto.size() <= 400000))
+&& (!('idPhotoBack' in request.resource.data) || (request.resource.data.idPhotoBack is string && request.resource.data.idPhotoBack.size() <= 400000))
+&& (!('birthPhoto' in request.resource.data) || (request.resource.data.birthPhoto is string && request.resource.data.birthPhoto.size() <= 400000))
+&& (!('techCode' in request.resource.data) || (request.resource.data.techCode is string && request.resource.data.techCode.size() <= 12))
+&& (!('uid' in request.resource.data) || (request.resource.data.uid is string && request.resource.data.uid.size() <= 128))
+&& (!('nationalId' in request.resource.data) || (request.resource.data.nationalId is string && request.resource.data.nationalId.size() >= 10 && request.resource.data.nationalId.size() <= 20))
+&& (!('idExpiry' in request.resource.data) || (request.resource.data.idExpiry is string && request.resource.data.idExpiry.size() == 10))
+&& (!exists(/databases/$(database)/documents/technicians/$(techId)) || request.resource.data.get('nationalId', '') == resource.data.get('nationalId', ''));
+allow delete: if false;
+}
+match /customers/{customerId} {
+allow read: if isMainAdmin() || activeStaff();
+allow create: if (isMainAdmin() || can('createTickets'))
+&& request.resource.data.keys().hasOnly(['code', 'name', 'phone', 'phone2', 'landline', 'nameKey', 'phoneKey', 'phone2Key', 'landlineKey', 'active', 'source', 'createdAt', 'updatedAt', 'branchId', 'note', 'geo', 'nameHistory', 'blocked', 'blockedReason', 'blockedAt', 'blockedBy'])
+&& request.resource.data.code is string
+&& request.resource.data.code.size() >= 2 && request.resource.data.code.size() <= 12
+&& request.resource.data.name is string
+&& request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
+&& (!('phone' in request.resource.data) || request.resource.data.phone is string)
+&& (!('phone2' in request.resource.data) || (request.resource.data.phone2 is string && request.resource.data.phone2.size() <= 40))
+&& (!('landline' in request.resource.data) || (request.resource.data.landline is string && request.resource.data.landline.size() <= 40))
+&& (!('phone2Key' in request.resource.data) || (request.resource.data.phone2Key is string && request.resource.data.phone2Key.size() <= 40))
+&& (!('landlineKey' in request.resource.data) || (request.resource.data.landlineKey is string && request.resource.data.landlineKey.size() <= 40))
+&& geoOk()
+&& (!('active' in request.resource.data) || request.resource.data.active is bool)
+&& (!('nameHistory' in request.resource.data) || (request.resource.data.nameHistory is list && request.resource.data.nameHistory.size() <= 50))
+&& (!('blocked' in request.resource.data) || request.resource.data.blocked is bool)
+&& (!('blockedReason' in request.resource.data) || (request.resource.data.blockedReason is string && request.resource.data.blockedReason.size() <= 200))
+&& (!('blockedAt' in request.resource.data) || request.resource.data.blockedAt is string)
+&& (!('blockedBy' in request.resource.data) || (request.resource.data.blockedBy is string && request.resource.data.blockedBy.size() <= 80));
+allow update: if (isMainAdmin() || can('createTickets'))
+&& request.resource.data.code == resource.data.code
+&& request.resource.data.keys().hasOnly(['code', 'name', 'phone', 'phone2', 'landline', 'nameKey', 'phoneKey', 'phone2Key', 'landlineKey', 'active', 'source', 'createdAt', 'updatedAt', 'branchId', 'note', 'geo', 'nameHistory', 'blocked', 'blockedReason', 'blockedAt', 'blockedBy'])
+&& geoOk()
+&& (!('blocked' in request.resource.data) || request.resource.data.blocked is bool)
+&& (!('blockedReason' in request.resource.data) || (request.resource.data.blockedReason is string && request.resource.data.blockedReason.size() <= 200))
+&& (!('blockedAt' in request.resource.data) || request.resource.data.blockedAt is string)
+&& (!('blockedBy' in request.resource.data) || (request.resource.data.blockedBy is string && request.resource.data.blockedBy.size() <= 80));
+allow delete: if isMainAdmin();
+}
+match /roles/{roleId} {
+allow read: if signedIn();
+allow write: if isMainAdmin()
+&& request.resource.data.keys().hasOnly(['name', 'codePrefix', 'active', 'order', 'permissions', 'createdAt', 'updatedAt', 'createdBy'])
+&& request.resource.data.name is string
+&& request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 40
+&& request.resource.data.codePrefix is string
+&& request.resource.data.codePrefix.size() >= 1 && request.resource.data.codePrefix.size() <= 3
+&& request.resource.data.codePrefix.matches('^[A-Z]{1,3}$')
+&& (!('active' in request.resource.data) || request.resource.data.active is bool)
+&& (!('order' in request.resource.data) || request.resource.data.order is int)
+&& (!('permissions' in request.resource.data) || request.resource.data.permissions is map)
+&& (!('createdAt' in request.resource.data) || request.resource.data.createdAt is string)
+&& (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is string)
+&& (!('createdBy' in request.resource.data) || request.resource.data.createdBy is string);
+allow delete: if isMainAdmin();
+}
+// 0.242 (قرار ٣:١٨ ص): staffCodes كان مالوش أي قاعدة — الكتابة كانت بترجع مرفوضة
+// والكود بيسكت عليها. القراءة قبل تسجيل الدخول بمستند واحد بس (get)، والليستة للمدير.
+match /staffCodes/{code} {
+allow get: if true;
+allow list: if isMainAdmin();
+allow write: if isMainAdmin() || can('editEmployees');
+allow delete: if isMainAdmin();
+}
+match /settings/{docId} {
+allow read: if signedIn();
+// 0.242 (عيب محمود ٢٤ ديسمبر ٣:١٦ ص): شاشة «محافظات المناطق» بتحفظ في settings/areaGovernorates
+// وكانت مرفوضة من القواعد من الأصل — مفيش سطر ليها في أي نسخة منشورة.
+allow write: if isMainAdmin() && docId == 'areaGovernorates'
+&& request.resource.data.keys().hasOnly(['areas', 'updatedAt', 'updatedBy', 'updatedByUid'])
+&& request.resource.data.areas is map
+&& (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy is string)
+&& (!('updatedByUid' in request.resource.data) || request.resource.data.updatedByUid is string);
+allow write: if isMainAdmin() && docId == 'app'
+&& request.resource.data.keys().hasOnly(['businessPhone', 'tiktokUrl', 'googleReviewUrl', 'lateHours', 'updatedAt', 'links', 'techTransportDefault'])
+&& (!('links' in request.resource.data) || request.resource.data.links is map)
+&& request.resource.data.businessPhone is string && request.resource.data.businessPhone.size() <= 30
+&& request.resource.data.tiktokUrl is string && request.resource.data.tiktokUrl.size() <= 300
+&& request.resource.data.get('googleReviewUrl', '') is string && request.resource.data.get('googleReviewUrl', '').size() <= 300
+&& request.resource.data.get('lateHours', 24) is int && request.resource.data.get('lateHours', 24) >= 1 && request.resource.data.get('lateHours', 24) <= 720
+&& request.resource.data.get('techTransportDefault', 0) is int
+&& request.resource.data.get('techTransportDefault', 0) >= 0
+&& request.resource.data.get('techTransportDefault', 0) <= 100000;
+
+// 0.243 (عيب محمود ٢٤ ديسمبر ٢:١٤ م): شاشة «الرسائل» بتحفظ في settings/messageTemplates
+// وكانت مرفوضة من القواعد من الأصل — كل حفظ صيغة كان بيرجع «قاعدة البيانات رفضت الحفظ».
+allow write: if isMainAdmin() && docId == 'messageTemplates'
+&& request.resource.data.keys().hasOnly(['templates', 'updatedAt', 'updatedBy', 'updatedByUid'])
+&& request.resource.data.templates is map
+&& (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy is string)
+&& (!('updatedByUid' in request.resource.data) || request.resource.data.updatedByUid is string);
+}
+match /activity/{activityId} {
+allow read: if isMainAdmin() || activeStaff();
+allow create: if (isMainAdmin() || activeStaff())
+&& request.resource.data.keys().hasOnly(['text', 'kind', 'ticketId', 'by', 'byUid', 'at'])
+&& request.resource.data.text is string
+&& request.resource.data.text.size() <= 800
+&& request.resource.data.kind is string
+&& request.resource.data.ticketId is string
+&& request.resource.data.at is string
+&& request.resource.data.byUid == request.auth.uid
+&& (isMainAdmin() || request.resource.data.by == profile().displayName);
+allow update: if false;
+allow delete: if isMainAdmin();
+}
+match /deleteRequests/{ticketNo} {
+allow read: if isMainAdmin() || (activeStaff() && resource.data.branchId == profile().branchId);
+allow create: if isMainAdmin() || (can('editTickets') && !can('deleteTickets')
+&& request.resource.data.ticketNo == ticketNo
+&& (ticketNo.matches('BL-[0-9]+') || ticketNo.matches('^[0-9]+$'))
+&& exists(/databases/$(database)/documents/workOrders/$(ticketNo))
+&& get(/databases/$(database)/documents/workOrders/$(ticketNo)).data.branchId == profile().branchId
+&& request.resource.data.branchId == profile().branchId
+&& request.resource.data.requestedBy == request.auth.uid
+&& request.resource.data.requestedByName == profile().displayName
+&& request.resource.data.status == 'pending');
+allow update: if isMainAdmin()
+&& resource.data.status == 'pending'
+&& request.resource.data.status in ['approved', 'rejected']
+&& request.resource.data.decidedBy == request.auth.uid
+&& request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','decidedBy','decidedByName','decidedAt']);
+allow delete: if isMainAdmin() || (activeStaff()
+&& resource.data.requestedBy == request.auth.uid
+&& resource.data.status == 'rejected');
+}
+match /serviceRequests/{requestId} {
+allow create: if isMainAdmin() || (request.resource.data.keys().hasOnly([
+'name','phone','address','device','brand','fault','visitDate','location','photoUrl','status','source','createdAt'
+])
+&& request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 100
+&& request.resource.data.phone is string && request.resource.data.phone.size() >= 10 && request.resource.data.phone.size() <= 25
+&& request.resource.data.address is string && request.resource.data.address.size() >= 3 && request.resource.data.address.size() <= 250
+&& request.resource.data.device is string && request.resource.data.device.size() >= 1 && request.resource.data.device.size() <= 100
+&& request.resource.data.fault is string && request.resource.data.fault.size() >= 3 && request.resource.data.fault.size() <= 1500
+&& request.resource.data.brand is string && request.resource.data.brand.size() <= 100
+&& request.resource.data.visitDate is string && request.resource.data.visitDate.size() <= 20
+&& request.resource.data.location is string && request.resource.data.location.size() <= 500
+&& request.resource.data.photoUrl is string && request.resource.data.photoUrl.size() <= 500
+&& request.resource.data.status == 'جديد - في انتظار المراجعة'
+&& request.resource.data.source == 'customer-link'
+&& request.resource.data.createdAt == request.time);
+allow read, update: if isMainAdmin() || can('clientRequests');
+allow delete: if isMainAdmin();
+}
+
+match /faultLog/{faultId} {
+  allow read: if isMainAdmin() || activeStaff();
+  allow create: if signedIn()
+    && request.resource.data.keys().hasOnly(['at', 'atLocal', 'screen', 'operation', 'message', 'warning', 'uid', 'version', 'platform']);
+  allow update, delete: if false;
+}
+
+function attManager() { return isMainAdmin() || can('attManage'); }
+
+match /attSettings/{docId} {
+  allow read: if isMainAdmin() || activeStaff();
+  allow create, update: if isMainAdmin() && docId == 'general'
+    && request.resource.data.keys().hasOnly(['law', 'payoutFrom', 'payoutTo', 'weekend', 'penaltyTypes', 'places', 'viewers', 'notifyUsers'])
+    && request.resource.data.law is map
+    && request.resource.data.get('payoutFrom', 1) is int && request.resource.data.get('payoutFrom', 1) >= 1 && request.resource.data.get('payoutFrom', 1) <= 28
+    && request.resource.data.get('payoutTo', 5) is int && request.resource.data.get('payoutTo', 5) >= 1 && request.resource.data.get('payoutTo', 5) <= 31
+    && (!('penaltyTypes' in request.resource.data) || request.resource.data.penaltyTypes is list)
+    && (!('places' in request.resource.data) || request.resource.data.places is list)
+    && (!('viewers' in request.resource.data) || request.resource.data.viewers is map)
+    && (!('notifyUsers' in request.resource.data) || request.resource.data.notifyUsers is list);
+  allow delete: if false;
+}
+
+match /attEmployees/{empId} {
+  allow read: if isMainAdmin() || activeStaff();
+  allow create, update: if attManager()
+    && request.resource.data.keys().hasOnly(['name', 'code', 'role'])
+    && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 80
+    && request.resource.data.code is string && request.resource.data.code.size() <= 20
+    && request.resource.data.role is string && request.resource.data.role.size() <= 20;
+  allow delete: if isMainAdmin();
+}
+
+match /attPlaces/{placeId} {
+  allow read: if isMainAdmin() || activeStaff();
+  allow create, update: if attManager()
+    && request.resource.data.keys().hasOnly(['id', 'name', 'lat', 'lng', 'radiusMeters', 'requirePhoto', 'requireGps', 'wifiSsid'])
+    && request.resource.data.name is string && request.resource.data.name.size() <= 80
+    && request.resource.data.lat is number && request.resource.data.lat >= -90 && request.resource.data.lat <= 90
+    && request.resource.data.lng is number && request.resource.data.lng >= -180 && request.resource.data.lng <= 180
+    && request.resource.data.radiusMeters is number && request.resource.data.radiusMeters >= 20 && request.resource.data.radiusMeters <= 5000;
+  allow delete: if isMainAdmin();
+}
+
+match /attPay/{techKey} {
+  allow read: if isMainAdmin()
+    || (activeStaff() && (resource.data.technician == profile().displayName
+        || resource.data.technician == profile().get('technicianName', '')
+        || can('attManage') || can('viewFinance')));
+  allow create, update: if attManager()
+    && request.resource.data.keys().hasOnly(['technician', 'payType', 'rate', 'startDate', 'shiftStart', 'shiftEnd', 'graceMinutes', 'lateDeductionPerMinute', 'monthDays', 'pin', 'placeId', 'insurance'])
+    && request.resource.data.technician is string && request.resource.data.technician.size() >= 1 && request.resource.data.technician.size() <= 80
+    && request.resource.data.rate is number && request.resource.data.rate >= 0 && request.resource.data.rate <= 1000000
+    && request.resource.data.get('insurance', 0) is number && request.resource.data.get('insurance', 0) >= 0 && request.resource.data.get('insurance', 0) <= 1000000
+    && request.resource.data.get('graceMinutes', 10) is int && request.resource.data.get('graceMinutes', 10) >= 0 && request.resource.data.get('graceMinutes', 10) <= 240
+    && request.resource.data.get('monthDays', 30) is int && request.resource.data.get('monthDays', 30) >= 1 && request.resource.data.get('monthDays', 30) <= 31;
+  allow delete: if isMainAdmin();
+}
+
+match /attChecks/{checkId} {
+  allow read: if isMainAdmin() || activeStaff();
+  allow create: if (isMainAdmin() || activeStaff())
+    && request.resource.data.keys().hasOnly(['technician', 'placeId', 'placeName', 'kind', 'at', 'photo', 'lat', 'lng', 'distanceMeters', 'address', 'wifiMatched', 'device', 'verdict', 'reason', 'approvedBy'])
+    && request.resource.data.technician is string && request.resource.data.technician.size() >= 1 && request.resource.data.technician.size() <= 80
+    && (isMainAdmin()
+        || request.resource.data.technician == profile().displayName
+        || request.resource.data.technician == profile().get('technicianName', ''))
+    && request.resource.data.kind is string && request.resource.data.kind in ['in', 'out']
+    && request.resource.data.at is string && request.resource.data.at.size() <= 40
+    && request.resource.data.verdict is string && request.resource.data.verdict in ['accepted', 'pending', 'rejected']
+    && request.resource.data.get('device', '') is string && request.resource.data.get('device', '').size() <= 60
+    && request.resource.data.get('address', '') is string && request.resource.data.get('address', '').size() <= 400;
+  allow update: if isMainAdmin() || (activeStaff()
+    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['verdict', 'approvedBy', 'reason']));
+  allow delete: if isMainAdmin();
+}
+
+match /attLeaves/{leaveId} {
+  allow read: if isMainAdmin() || activeStaff();
+  allow create: if (isMainAdmin() || activeStaff())
+    && request.resource.data.keys().hasOnly(['technician', 'from', 'to', 'days', 'status', 'note', 'createdAt'])
+    && request.resource.data.technician is string && request.resource.data.technician.size() >= 1 && request.resource.data.technician.size() <= 80
+    && (isMainAdmin()
+        || request.resource.data.technician == profile().displayName
+        || request.resource.data.technician == profile().get('technicianName', ''))
+    && request.resource.data.status == 'pending'
+    && request.resource.data.from is string && request.resource.data.from.size() == 10
+    && request.resource.data.to is string && request.resource.data.to.size() == 10
+    && request.resource.data.days is int && request.resource.data.days >= 1 && request.resource.data.days <= 365;
+  allow update: if isMainAdmin() || (activeStaff()
+    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'decidedBy', 'decidedAt'])
+    && request.resource.data.status in ['approved', 'rejected', 'pending']);
+  allow delete: if isMainAdmin();
+}
+
+match /attPenalties/{penaltyId} {
+  allow read: if isMainAdmin() || activeStaff();
+  allow create: if attManager()
+    && request.resource.data.keys().hasOnly(['technician', 'type', 'amount', 'date', 'period', 'by'])
+    && request.resource.data.technician is string && request.resource.data.technician.size() >= 1
+    && request.resource.data.amount is number && request.resource.data.amount >= 0 && request.resource.data.amount <= 1000000;
+  allow update: if false;
+  allow delete: if isMainAdmin();
+}
+
+match /attAdvances/{advanceId} {
+  allow read: if isMainAdmin() || activeStaff();
+  allow create: if attManager()
+    && request.resource.data.keys().hasOnly(['technician', 'amount', 'installments', 'paidInstallments', 'date', 'by'])
+    && request.resource.data.technician is string && request.resource.data.technician.size() >= 1
+    && request.resource.data.amount is number && request.resource.data.amount >= 0 && request.resource.data.amount <= 1000000
+    && request.resource.data.installments is int && request.resource.data.installments >= 1 && request.resource.data.installments <= 60
+    && request.resource.data.paidInstallments is int && request.resource.data.paidInstallments == 0;
+  allow update: if attManager()
+    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidInstallments']);
+  allow delete: if isMainAdmin();
+}
+
+match /attHolidays/{holidayId} {
+  allow read: if isMainAdmin() || activeStaff();
+  allow create, update: if attManager()
+    && request.resource.data.keys().hasOnly(['date', 'name', 'paid']);
+  allow delete: if isMainAdmin();
+}
+
+match /orderMoney/{ticketNo} {
+allow read: if isMainAdmin() || ((can('viewFinance') || can('viewMoneyReports') || can('editTickets')) && !isTechAccount());
+allow create, update: if isMainAdmin() || can('editTickets');
+allow delete: if isMainAdmin();
+}
+match /orderCost/{ticketNo} {
+allow read: if isMainAdmin() || ((can('viewFinance') || can('viewProfit') || can('viewBuyPrice')) && !isTechAccount());
+allow create, update: if isMainAdmin() || can('editTickets');
+allow delete: if isMainAdmin();
+}
+match /cashVouchers/{voucherId} {
+allow read: if isMainAdmin() || can('voucherList') || can('viewCashbox') || can('viewFinance');
+allow create: if isMainAdmin() || can('voucherIn') || can('voucherOut');
+allow update: if isMainAdmin() || can('voucherIn') || can('voucherOut');
+allow delete: if isMainAdmin();
+}
+
+// ===== 0.14.161 — قسم الحضور والموظفين الجديد (كوليكشنات مستقلة، والقديم ما اتلمسش) =====
+// المبدأ: المدير وصاحب صلاحية attManage بس هما اللي بيقرأوا ويكتبوا ملفات الموظفين والأجور.
+// الموظف بيقرأ ملفه هو بس (بمطابقة technicianName) وبيقرأ بصماته هو بس.
+// سجل التعديل hrEdits ما بيتعدلش ولا بيتمسح — ده سجل قانوني.
+
+match /hrEmployees/{employeeId} {
+  allow read: if isMainAdmin() || attManager()
+    || (activeStaff() && resource.data.get('name', '') == profile().get('technicianName', ''));
+  allow create, update: if attManager()
+    && request.resource.data.keys().hasOnly(['code','name','job','section','payType','shiftStart','shiftEnd','graceMinutes','pin','placeId','nationalId','phone','address','startDate','active','docs','visibility','notify','rate','wageHistory'])
+    && request.resource.data.keys().hasAll(['code','name','job','section','payType','shiftStart','shiftEnd','graceMinutes','active'])
+    && request.resource.data.code is string && request.resource.data.code.size() >= 1 && request.resource.data.code.size() <= 20
+    && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 120
+    && request.resource.data.job is string && request.resource.data.job in ['فني','سكرتير','أمين مخزن','سواق','بنجاني']
+    && request.resource.data.section is string && request.resource.data.section in ['الأمريكية للصيانة','محمود مهدي صيانة']
+    && request.resource.data.payType is string && request.resource.data.payType in ['شهري','يومي','بالساعة']
+    && request.resource.data.shiftStart is string && request.resource.data.shiftStart.size() <= 10
+    && request.resource.data.shiftEnd is string && request.resource.data.shiftEnd.size() <= 10
+    && request.resource.data.graceMinutes is int && request.resource.data.graceMinutes >= 0 && request.resource.data.graceMinutes <= 240
+    && request.resource.data.active is bool
+    && request.resource.data.get('pin', '') is string && request.resource.data.get('pin', '').size() <= 20
+    && request.resource.data.get('placeId', '') is string && request.resource.data.get('placeId', '').size() <= 60
+    && request.resource.data.get('nationalId', '') is string && request.resource.data.get('nationalId', '').size() <= 30
+    && request.resource.data.get('phone', '') is string && request.resource.data.get('phone', '').size() <= 20
+    && request.resource.data.get('address', '') is string && request.resource.data.get('address', '').size() <= 300
+    && request.resource.data.get('startDate', '') is string && request.resource.data.get('startDate', '').size() <= 20
+    && request.resource.data.get('docs', {}) is map && request.resource.data.get('docs', {}).size() <= 20
+    && request.resource.data.get('visibility', 'self') is string && request.resource.data.get('visibility', 'self') in ['all', 'self', 'none']
+    && request.resource.data.get('notify', true) is bool
+    && request.resource.data.get('rate', 0) is number && request.resource.data.get('rate', 0) >= 0 && request.resource.data.get('rate', 0) <= 100000000
+    && request.resource.data.get('wageHistory', []) is list && request.resource.data.get('wageHistory', []).size() <= 200;
+  allow delete: if isMainAdmin();
+}
+
+match /hrPunches/{punchId} {
+  allow read: if isMainAdmin() || attManager()
+    || (activeStaff() && resource.data.get('byUid', '') == request.auth.uid);
+  allow create: if (isMainAdmin() || attManager()
+      || (activeStaff() && request.resource.data.byUid == request.auth.uid))
+    && request.resource.data.keys().hasOnly(['employeeId','employeeCode','dateKey','at','kind','source','verifiedBy','flagged','flagReason','placeId','lat','lng','wifiOk','hasPhoto','byName','byUid','status','approvedBy','address','outOfZone','photo'])
+    && request.resource.data.keys().hasAll(['employeeId','dateKey','at','kind','source','byUid'])
+    && request.resource.data.employeeId is string && request.resource.data.employeeId.size() >= 1 && request.resource.data.employeeId.size() <= 60
+    && request.resource.data.employeeCode is string && request.resource.data.employeeCode.size() <= 20
+    && request.resource.data.dateKey is string && request.resource.data.dateKey.size() == 10
+    && request.resource.data.at is string && request.resource.data.at.size() <= 40
+    && request.resource.data.kind is string && request.resource.data.kind in ['in', 'out']
+    && request.resource.data.source is string && request.resource.data.source in ['phone', 'machine', 'manual']
+    && request.resource.data.get('verifiedBy', []) is list && request.resource.data.get('verifiedBy', []).size() <= 6
+    && request.resource.data.get('flagged', false) is bool
+    && request.resource.data.get('flagReason', '') is string && request.resource.data.get('flagReason', '').size() <= 300
+    && request.resource.data.get('placeId', '') is string && request.resource.data.get('placeId', '').size() <= 60
+    && request.resource.data.get('byUid', '') is string && request.resource.data.get('byUid', '').size() <= 60
+    && request.resource.data.get('status', 'accepted') is string && request.resource.data.get('status', 'accepted') in ['accepted', 'pending', 'rejected']
+    && request.resource.data.get('outOfZone', false) is bool
+    && request.resource.data.get('address', '') is string && request.resource.data.get('address', '').size() <= 400
+    && request.resource.data.get('photo', '') is string && request.resource.data.get('photo', '').size() <= 400000;
+  // البصمة ما بتتغيرش بعد كتابتها، إلا مراجعة المدير: تعليم للمراجعة أو فكّها.
+  allow update: if attManager()
+    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['flagged', 'flagReason', 'verifiedBy', 'status', 'approvedBy']);
+  allow delete: if isMainAdmin();
+}
+
+match /hrEdits/{editId} {
+  allow read: if isMainAdmin() || attManager();
+  allow create: if attManager()
+    && request.resource.data.keys().hasOnly(['employeeId','dateKey','before','after','reason','byName','byUid','at'])
+    && request.resource.data.keys().hasAll(['employeeId','dateKey','before','after','reason','byUid','at'])
+    && request.resource.data.employeeId is string && request.resource.data.employeeId.size() >= 1 && request.resource.data.employeeId.size() <= 60
+    && request.resource.data.dateKey is string && request.resource.data.dateKey.size() == 10
+    && request.resource.data.before is string && request.resource.data.before.size() <= 600
+    && request.resource.data.after is string && request.resource.data.after.size() <= 600
+    && request.resource.data.reason is string && request.resource.data.reason.size() >= 3 && request.resource.data.reason.size() <= 300
+    && request.resource.data.byUid == request.auth.uid
+    && request.resource.data.at is string && request.resource.data.at.size() <= 40;
+  allow update, delete: if false;
+}
+
+match /hrMonths/{monthId} {
+  allow read: if isMainAdmin() || attManager();
+  allow create, update: if attManager()
+    && request.resource.data.keys().hasOnly(['employeeId','employeeCode','period','daysPresent','daysAbsent','daysLeave','daysRest','lateMinutes','overtimeMinutes','workedMinutes','base','additions','deductions','net','locked','lockedByName','lockedByUid','lockedAt','note'])
+    && request.resource.data.keys().hasAll(['employeeId','period','locked','net'])
+    && request.resource.data.employeeId is string && request.resource.data.employeeId.size() >= 1 && request.resource.data.employeeId.size() <= 60
+    && request.resource.data.period is string && request.resource.data.period.size() == 7
+    && request.resource.data.net is number && request.resource.data.net >= 0 && request.resource.data.net <= 1000000000
+    && request.resource.data.locked is bool
+    && request.resource.data.get('lockedByUid', '') is string && request.resource.data.get('lockedByUid', '').size() <= 60
+    && request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 400;
+  allow delete: if isMainAdmin();
+}
+
+match /hrSettings/{docId} {
+  allow read: if isMainAdmin() || attManager();
+  allow create, update: if attManager() && docId == 'general'
+    && request.resource.data.keys().hasOnly(['restDaysPerWeek','restWeekdays','leaveTypes','leaveBalanceDays','holidays','verifyPolicy','dayCutoffHour','monthDays','places','updatedAt','updatedBy'])
+    && request.resource.data.restDaysPerWeek is int && request.resource.data.restDaysPerWeek >= 0 && request.resource.data.restDaysPerWeek <= 2
+    && request.resource.data.get('restWeekdays', []) is list && request.resource.data.get('restWeekdays', []).size() <= 2
+    && request.resource.data.get('leaveTypes', {}) is map && request.resource.data.get('leaveTypes', {}).size() <= 10
+    && request.resource.data.get('leaveBalanceDays', {}) is map && request.resource.data.get('leaveBalanceDays', {}).size() <= 200
+    && request.resource.data.get('holidays', []) is list && request.resource.data.get('holidays', []).size() <= 100
+    && request.resource.data.get('verifyPolicy', {}) is map && request.resource.data.get('verifyPolicy', {}).size() <= 10
+    && request.resource.data.get('places', []) is list && request.resource.data.get('places', []).size() <= 20
+    && request.resource.data.get('dayCutoffHour', 6) is int && request.resource.data.get('dayCutoffHour', 6) >= 0 && request.resource.data.get('dayCutoffHour', 6) <= 12;
+  allow delete: if isMainAdmin();
+}
+
+
+match /techPayouts/{payoutId} {
+  // 0.14.161 (عيب رقم ١٩): سجل صرف مستحقات الفنيين — بيفضل في السجل وما بيتعدلش،
+  // والتصحيح بيتعمل بصرف جديد مش بتعديل القديم.
+  allow read: if isMainAdmin() || can('viewFinance') || can('viewMoneyReports') || can('attManage');
+  allow create: if (isMainAdmin() || can('viewFinance') || can('attManage'))
+    && request.resource.data.keys().hasOnly(['technician','amount','at','note','byName','byUid'])
+    && request.resource.data.keys().hasAll(['technician','amount','at','byUid'])
+    && request.resource.data.technician is string && request.resource.data.technician.size() >= 1 && request.resource.data.technician.size() <= 80
+    && request.resource.data.amount is number && request.resource.data.amount > 0 && request.resource.data.amount <= 1000000000
+    && request.resource.data.at is string && request.resource.data.at.size() <= 40
+    && request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 300
+    && request.resource.data.byUid == request.auth.uid;
+  allow update, delete: if isMainAdmin();
+}
+
+
+match /hrLeaves/{leaveId} {
+  // 0.14.161: الإجازات في القسم الجديد — المعتمد بس اللي بيأثر على الحضور والأجر.
+  allow read: if isMainAdmin() || attManager()
+    || (activeStaff() && resource.data.get('byUid', '') == request.auth.uid);
+  allow create, update: if attManager()
+    && request.resource.data.keys().hasOnly(['employeeId','employeeCode','type','from','to','days','approved','note','byName','byUid','at'])
+    && request.resource.data.keys().hasAll(['employeeId','from','to','type','approved'])
+    && request.resource.data.employeeId is string && request.resource.data.employeeId.size() >= 1 && request.resource.data.employeeId.size() <= 60
+    && request.resource.data.type is string && request.resource.data.type in ['سنوية','مرضية','عارضة','بدون أجر']
+    && request.resource.data.from is string && request.resource.data.from.size() == 10
+    && request.resource.data.to is string && request.resource.data.to.size() == 10
+    && request.resource.data.days is int && request.resource.data.days >= 1 && request.resource.data.days <= 366
+    && request.resource.data.approved is bool
+    && request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 300;
+  allow delete: if isMainAdmin();
+}
+
+
+match /hrDocs/{docId} {
+  // 0.14.163 (مادة ٩٢): مستندات الموظف — كل مستند بتاريخه وانتهائه، والتجديد بيسجل
+  // مستندًا جديدًا وبيعلّم القديم متجددًا بدل ما يمسحه.
+  allow read: if isMainAdmin() || attManager()
+    || (activeStaff() && resource.data.get('employeeId', '') == request.auth.uid);
+  allow create, update: if attManager()
+    && request.resource.data.keys().hasOnly(['employeeId','employeeCode','kind','number','issueDate','expiryDate','photo','note','superseded','renewedFrom','byName','byUid','at'])
+    && request.resource.data.keys().hasAll(['employeeId','kind'])
+    && request.resource.data.employeeId is string && request.resource.data.employeeId.size() >= 1 && request.resource.data.employeeId.size() <= 60
+    && request.resource.data.kind is string && request.resource.data.kind.size() >= 1 && request.resource.data.kind.size() <= 60
+    && request.resource.data.get('number', '') is string && request.resource.data.get('number', '').size() <= 60
+    && request.resource.data.get('issueDate', '') is string && request.resource.data.get('issueDate', '').size() <= 10
+    && request.resource.data.get('expiryDate', '') is string && request.resource.data.get('expiryDate', '').size() <= 10
+    && request.resource.data.get('photo', '') is string && request.resource.data.get('photo', '').size() <= 400000
+    && request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 300
+    && request.resource.data.get('superseded', false) is bool
+    && request.resource.data.get('renewedFrom', '') is string && request.resource.data.get('renewedFrom', '').size() <= 60;
+  allow delete: if isMainAdmin();
+}
+}
+}
