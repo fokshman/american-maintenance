@@ -2,24 +2,22 @@ name: نشر قواعد فايرستور
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'firestore.rules'
+  schedule:
+    - cron: '*/15 * * * *'
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: تنزيل القواعد من الموقع
+        run: |
+          curl -fsSL "https://american2026.web.app/rules.txt?v=$(date +%s)" -o firestore.rules
+          test -s firestore.rules
+          head -1 firestore.rules | grep -q rules_version
 
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-
-      - name: التحقق من ملف القواعد
-        run: |
-          test -s firestore.rules
-          head -1 firestore.rules | grep -q rules_version
 
       - name: تجهيز firebase.json
         run: echo '{"firestore":{"rules":"firestore.rules"}}' > firebase.json
