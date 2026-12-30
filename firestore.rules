@@ -11,6 +11,10 @@ request.resource.data.geo is map
 && (!('label' in request.resource.data.geo) || (request.resource.data.geo.label is string && request.resource.data.geo.label.size() <= 120))
 );
 }
+// 0.324 (فحص أمني ٣٠ ديسمبر): `settings/owner` اتشال خالص — ما كانش له أي سطر كتابة
+// في القواعد، فالمستند مستحيل يتكتب والمسار كان ميتًا.
+// المالك هنا **بالإيميل بس**، ومفيش أي سلطة من الاسم: الكتابة الإدارية على السيرفر
+// بتمر بـ staffPerm (صلاحية مكتوبة على مستند المستخدم) — مش باسم حد.
 function isMainAdmin() {
 return signedIn() && request.auth.token.email == 'mahdyuber@gmail.com';
 }
@@ -40,22 +44,59 @@ return signedIn() && !isMainAdmin() && activeStaff() && profile().get('perms', {
 function techOwnsOrder(data) {
 return isTechAccount() && request.auth.uid != '' && data.get('technicianUid', '') == request.auth.uid;
 }
+// 0.321 (قرار محمود ٢٩ ديسمبر ٢٠٢٦): البلاغ المقفول = متسلّم، أو مقفول بالسبب
+// (كشف خارجي / رفض / رفض الإصلاح / ملغي). «كشف» داخلي مش مقفول — الجهاز لسه في العهدة.
+function isClosedOrder(data) {
+return data.get('status', '') == 'تم التسليم'
+|| (data.get('status', '') in ['كشف', 'رفض', 'رفض الإصلاح', 'ملغي']
+&& !(data.get('status', '') == 'كشف' && data.get('serviceType', '') == 'داخلي'));
+}
 function techOpenOrder(data) {
 return !(data.get('status', '') in ['تم الإصلاح', 'في انتظار استلام العميل', 'جاهز للتسليم', 'تم التسليم', 'تم التسليم من الورشة', 'ملغي', 'رفض', 'رفض الإصلاح', 'تم الإرسال', 'كشف', 'انتظار التسليم']);
 }
 function perms() { return profile().get('perms', {}); }
 function can(name) { return activeStaff() && perms().get(name, false) == true; }
+// 0.323 (قرار محمود ٥:٥٤ ص): الكتابة الإدارية بالصلاحية مش بالمالك.
+// نفس منطق التطبيق بالحرف (`isAdminAccount`)، وأضيق: مستند مستخدم نشط + الصلاحية.
+// مش مفتوحة لأي حساب — لازم الصلاحية تكون مكتوبة على مستند المستخدم.
+function staffPerm(name) {
+return signedIn()
+&& exists(/databases/$(database)/documents/users/$(request.auth.uid))
+&& profile().get('active', false) == true
+&& perms().get(name, false) == true;
+}
 match /users/{uid} {
 allow read: if isMainAdmin() || (signedIn() && request.auth.uid == uid);
-allow create, update, delete: if isMainAdmin();
+// 0.323: إنشاء/تعديل الحسابات لحساب عنده «إدارة المستخدمين». الحذف لصاحب الحساب بس.
+allow create, update: if isMainAdmin() || staffPerm('manageUsers');
+allow delete: if isMainAdmin();
 match /drafts/{did} {
-allow read: if signedIn() && request.auth.uid == uid && (isMainAdmin() || activeStaff());
-allow create, update: if signedIn() && request.auth.uid == uid && (isMainAdmin() || can('createTickets'))
+// 0.14.309 (موافقة محمود ٢٩ ديسمبر): المسودات كانت بتتقرا وتتكتب لصاحبها بس،
+// فالنسخة الاحتياطية ما كانتش تقدر تقرا مسودات الموظفين ولا ترجعها.
+// التوسيع لأضيق حد: المدير الرئيسي بس (محمود) — مش أي موظف ومش المديرين الفرعيين.
+// الشكل والحجم لسه زي ما هما (٤٠ مفتاح كحد أقصى + id == did + savedAt نص).
+allow read: if signedIn() && (isMainAdmin() || (request.auth.uid == uid && activeStaff()));
+allow create, update: if signedIn() && (isMainAdmin() || (request.auth.uid == uid && can('createTickets')))
 && request.resource.data.id == did
 && request.resource.data.keys().size() <= 40
 && request.resource.data.savedAt is string;
-allow delete: if signedIn() && request.auth.uid == uid && (isMainAdmin() || activeStaff());
+allow delete: if signedIn() && (isMainAdmin() || (request.auth.uid == uid && activeStaff()));
 }
+}
+// 0.322 (طلب محمود ٣٠ ديسمبر ٢٠٢٦): الأسماء البديلة للماركة/الموديل — مجموعة جديدة،
+// ومفيش أي كتابة ولا دمج على سجلات الكتالوج الموجودة.
+match /catalogAliases/{id} {
+allow read: if signedIn() && (isMainAdmin() || activeStaff());
+allow create, update: if isMainAdmin() || (can('catalog')
+&& request.resource.data.keys().hasOnly(['kind', 'name', 'key', 'aliases', 'by', 'at'])
+&& request.resource.data.keys().hasAll(['kind', 'name', 'key', 'aliases'])
+&& request.resource.data.kind in ['brand', 'model']
+&& request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
+&& request.resource.data.key is string && request.resource.data.key.size() > 0 && request.resource.data.key.size() <= 120
+&& request.resource.data.aliases is list && request.resource.data.aliases.size() <= 40
+&& request.resource.data.get('by', '') is string
+&& request.resource.data.get('at', '') is string);
+allow delete: if isMainAdmin();
 }
 match /partyLedger/{eid} {
 allow read: if isMainAdmin() || (can('viewFinance') && resource.data.branchId == profile().branchId);
@@ -133,6 +174,18 @@ allow update: if reasonOk(resource.data, request.resource.data) && (isMainAdmin(
 && request.resource.data.assignmentHistory == resource.data.assignmentHistory
 && historyOk(resource.data, request.resource.data)
 && request.resource.data.lastEditedBy == profile().displayName
+&& request.resource.data.updatedBy == request.auth.uid) || (can('editClosedOrders')
+// 0.321: البلاغ المقفول — اللي اتفتح له السويتش بيعدّل أربع حقول بس:
+// الماركة والنوع والموديل واسم الماكينة. مفيش حالة ولا فلوس ولا أي حقل تاني.
+&& isClosedOrder(resource.data)
+&& request.resource.data.diff(resource.data).affectedKeys().hasOnly(['brand', 'device', 'model', 'machineName', 'updated', 'updatedBy', 'lastEditedBy'])
+&& request.resource.data.get('status', '') == resource.data.get('status', '')
+&& request.resource.data.branchId == resource.data.branchId
+&& request.resource.data.ticketNo == resource.data.ticketNo
+&& request.resource.data.createdBy == resource.data.createdBy
+&& request.resource.data.get('technicianUid', '') == resource.data.get('technicianUid', '')
+&& request.resource.data.get('technician', '') == resource.data.get('technician', '')
+&& request.resource.data.lastEditedBy == profile().displayName
 && request.resource.data.updatedBy == request.auth.uid) || (techOwnsOrder(resource.data)
 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['techState', 'techClosed', 'techNote', 'techUpdatedAt', 'status', 'statusHistory', 'updated', 'lastEditedBy', 'updatedBy'])
 && request.resource.data.get('technicianUid', '') == resource.data.get('technicianUid', '')
@@ -184,6 +237,9 @@ allow write: if isMainAdmin() || (can('editTickets')
 match /ledger/{entryId} {
 allow read: if isMainAdmin() || ((can('manageExpenses') || can('viewFinance'))
 && resource.data.branchId == profile().branchId);
+// 0.319 (قرار محمود ٢٩ ديسمبر): الفني بيقرا سطر عهدته هو بس — عشان البانر يحسب صح.
+// مفيش كتابة للفني: «اللي بيستلم الفلوس هو المسؤول» — التسليم بيتسجل من الخزنة.
+allow read: if isTechAccount() && resource.data.get('custodyFromUid', '') == request.auth.uid;
 allow create: if isMainAdmin() || (can('manageExpenses')
 && request.resource.data.type in ['expense', 'fuel', 'purchase', 'income']
 && request.resource.data.amount is number && request.resource.data.amount > 0
@@ -345,7 +401,8 @@ allow delete: if isMainAdmin();
 }
 
 match /purchases/{pid} {
-allow read: if isMainAdmin() || activeStaff();
+// 0.319 (قرار محمود ٢٩ ديسمبر): أسعار الشراء مش لكل الموظفين — دي فلوس.
+allow read: if isMainAdmin() || can('viewBuyPrice') || can('viewMoneyReports') || can('viewFinance') || can('purchaseReceipts');
 allow create: if (isMainAdmin() || activeStaff())
 && request.resource.data.keys().hasOnly(['qty', 'unitCost', 'at', 'by'])
 && request.resource.data.qty is number && request.resource.data.qty > 0 && request.resource.data.qty <= 1000000000
@@ -367,7 +424,7 @@ allow delete: if isMainAdmin();
 match /deviceCatalog/{id} {
 allow read: if isMainAdmin() || activeStaff();
 allow create, update: if isMainAdmin() || activeStaff()
-&& request.resource.data.keys().hasOnly(['brand', 'model', 'type', 'by', 'updatedAt', 'barcode', 'details', 'serials', 'lastOrder', 'archived', 'createdAt', 'mergedInto', 'keywords', 'machineName'])
+&& request.resource.data.keys().hasOnly(['brand', 'model', 'type', 'by', 'updatedAt', 'barcode', 'details', 'serials', 'lastOrder', 'archived', 'createdAt', 'mergedInto', 'keywords', 'machineName', 'mergedAt', 'mergeFields', 'mergeTickets', 'mergeOrderIds', 'mergeOrders', 'photoOrderId', 'photoPhotoId'])
 && request.resource.data.model is string && request.resource.data.model.size() >= 1 && request.resource.data.model.size() <= 120
 && request.resource.data.brand is string && request.resource.data.brand.size() <= 120
 && (!('type' in request.resource.data) || (request.resource.data.type is string && request.resource.data.type.size() <= 120))
@@ -378,7 +435,16 @@ allow create, update: if isMainAdmin() || activeStaff()
 && (!('keywords' in request.resource.data) || (request.resource.data.keywords is list && request.resource.data.keywords.size() <= 20))
 && (!('archived' in request.resource.data) || request.resource.data.archived is bool)
 && (!('lastOrder' in request.resource.data) || request.resource.data.lastOrder is map)
-&& (!('createdAt' in request.resource.data) || request.resource.data.createdAt is string);
+&& (!('createdAt' in request.resource.data) || request.resource.data.createdAt is string)
+// 0.297: حقول سجل الدمج (بيكتبها الكود في 0.260+ ويمسحها 0.296) — بنفس الحدود، مفيش أي توسيع تاني.
+&& (!('mergedAt' in request.resource.data) || (request.resource.data.mergedAt is string && request.resource.data.mergedAt.size() <= 40))
+&& (!('mergeFields' in request.resource.data) || (request.resource.data.mergeFields is list && request.resource.data.mergeFields.size() <= 20))
+&& (!('mergeTickets' in request.resource.data) || (request.resource.data.mergeTickets is list && request.resource.data.mergeTickets.size() <= 200))
+&& (!('mergeOrderIds' in request.resource.data) || (request.resource.data.mergeOrderIds is list && request.resource.data.mergeOrderIds.size() <= 200))
+&& (!('mergeOrders' in request.resource.data) || (request.resource.data.mergeOrders is int && request.resource.data.mergeOrders >= 0))
+// 0.297: ربط صورة الموديل ببلاغ (setPhotoRef) — معرّفان نصّيان فقط.
+&& (!('photoOrderId' in request.resource.data) || (request.resource.data.photoOrderId is string && request.resource.data.photoOrderId.size() <= 64))
+&& (!('photoPhotoId' in request.resource.data) || (request.resource.data.photoPhotoId is string && request.resource.data.photoPhotoId.size() <= 64));
 allow delete: if isMainAdmin();
 match /photos/{photoId} {
 allow read: if isMainAdmin() || activeStaff();
@@ -401,8 +467,9 @@ allow create: if isMainAdmin() || activeStaff()
 && request.resource.data.total is number && request.resource.data.total >= 0
 && request.resource.data.at is string && request.resource.data.at.size() <= 40
 && request.resource.data.by is string && request.resource.data.by.size() <= 120;
+// 0.14.306: `saleInvoiceEdit` اتشال — كان مفتاح صلاحية بيحكم سطر القواعد ده بس
+// ومفيش أي شاشة في التطبيق بتستخدمه، فكان بيوعد بحاجة مش موجودة.
 allow update: if isMainAdmin()
-|| (activeStaff() && can('saleInvoiceEdit'))
 || (activeStaff() && can('saleInvoices')
 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paid', 'collected', 'returns']));
 allow delete: if isMainAdmin();
@@ -429,9 +496,16 @@ allow create, update: if (isMainAdmin() || activeStaff())
 allow delete: if isMainAdmin();
 }
 match /technicians/{techId} {
-allow read: if isMainAdmin() || activeStaff();
-allow create, update: if isMainAdmin()
-&& request.resource.data.keys().hasOnly(['name', 'phone', 'address', 'startDate', 'endDate', 'active', 'idPhoto', 'criminalPhoto', 'createdAt', 'updatedAt', 'techCode', 'uid', 'idPhotoBack', 'birthPhoto', 'nationalId', 'idExpiry'])
+// 0.14.313 (طلب محمود ٢٩ ديسمبر): حساب الفني ما يقرأش قايمة الفنيين — بيانات
+// الموظفين والفنيين التانيين مش شغله. باقي الموظفين زي ما هم.
+allow read: if isMainAdmin() || (activeStaff() && !isTechAccount());
+// 0.323: ملفات الفنيين لحساب عنده «تعديل الموظفين» أو «إدارة المستخدمين»، مع نفس كل القيود.
+// 0.324 (طلب محمود ٣٠ ديسمبر): «الفني» موظف وظيفته «فني» — فسجل الفني بيتكتب من
+// نفس اللي بيحرّر ملف الموظف (مدير الحضور أو صاحب «تعديل الموظفين»)، ومش مفتوح لأي حساب.
+// و`section` اتضاف عشان السجل يحمل نفس قسم الموظف.
+allow create, update: if (isMainAdmin() || attManager() || staffPerm('editEmployees') || staffPerm('manageUsers'))
+&& request.resource.data.keys().hasOnly(['name', 'phone', 'address', 'startDate', 'endDate', 'active', 'idPhoto', 'criminalPhoto', 'createdAt', 'updatedAt', 'techCode', 'uid', 'idPhotoBack', 'birthPhoto', 'nationalId', 'idExpiry', 'section'])
+&& (!('section' in request.resource.data) || (request.resource.data.section is string && request.resource.data.section.size() <= 40))
 && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
 && (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40))
 && (!('address' in request.resource.data) || (request.resource.data.address is string && request.resource.data.address.size() <= 300))
@@ -447,10 +521,13 @@ allow create, update: if isMainAdmin()
 && (!('nationalId' in request.resource.data) || (request.resource.data.nationalId is string && request.resource.data.nationalId.size() >= 10 && request.resource.data.nationalId.size() <= 20))
 && (!('idExpiry' in request.resource.data) || (request.resource.data.idExpiry is string && request.resource.data.idExpiry.size() == 10))
 && (!exists(/databases/$(database)/documents/technicians/$(techId)) || request.resource.data.get('nationalId', '') == resource.data.get('nationalId', ''));
-allow delete: if false;
+// 0.324: سجل الفني بيتمسح مع ملف الموظف — بنفس صلاحية حذف الموظف، والتطبيق بيرفض
+// الحذف لو على السجل أي بلاغ (بيقفله بدل ما يمسحه).
+allow delete: if isMainAdmin() || staffPerm('editEmployees');
 }
 match /customers/{customerId} {
-allow read: if isMainAdmin() || activeStaff();
+// 0.14.313: قايمة العملاء مقفولة على حساب الفني (مش شغله)، ومفتوحة لباقي الموظفين.
+allow read: if isMainAdmin() || (activeStaff() && !isTechAccount());
 allow create: if (isMainAdmin() || can('createTickets'))
 && request.resource.data.keys().hasOnly(['code', 'name', 'phone', 'phone2', 'landline', 'nameKey', 'phoneKey', 'phone2Key', 'landlineKey', 'active', 'source', 'createdAt', 'updatedAt', 'branchId', 'note', 'geo', 'nameHistory', 'blocked', 'blockedReason', 'blockedAt', 'blockedBy'])
 && request.resource.data.code is string
@@ -508,12 +585,14 @@ match /settings/{docId} {
 allow read: if signedIn();
 // 0.242 (عيب محمود ٢٤ ديسمبر ٣:١٦ ص): شاشة «محافظات المناطق» بتحفظ في settings/areaGovernorates
 // وكانت مرفوضة من القواعد من الأصل — مفيش سطر ليها في أي نسخة منشورة.
-allow write: if isMainAdmin() && docId == 'areaGovernorates'
+// 0.324 (موافقة محمود ٣٠ ديسمبر): نفس شروط الحقول بالحرف — اللي اتغير بس مين يقدر يكتب.
+allow write: if (isMainAdmin() || staffPerm('manageUsers')) && docId == 'areaGovernorates'
 && request.resource.data.keys().hasOnly(['areas', 'updatedAt', 'updatedBy', 'updatedByUid'])
 && request.resource.data.areas is map
 && (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy is string)
 && (!('updatedByUid' in request.resource.data) || request.resource.data.updatedByUid is string);
-allow write: if isMainAdmin() && docId == 'app'
+// 0.324 (موافقة محمود ٣٠ ديسمبر): نفس شروط الحقول بالحرف — اللي اتغير بس مين يقدر يكتب.
+allow write: if (isMainAdmin() || staffPerm('manageUsers')) && docId == 'app'
 && request.resource.data.keys().hasOnly(['businessPhone', 'tiktokUrl', 'googleReviewUrl', 'lateHours', 'updatedAt', 'links', 'techTransportDefault'])
 && (!('links' in request.resource.data) || request.resource.data.links is map)
 && request.resource.data.businessPhone is string && request.resource.data.businessPhone.size() <= 30
@@ -526,7 +605,8 @@ allow write: if isMainAdmin() && docId == 'app'
 
 // 0.243 (عيب محمود ٢٤ ديسمبر ٢:١٤ م): شاشة «الرسائل» بتحفظ في settings/messageTemplates
 // وكانت مرفوضة من القواعد من الأصل — كل حفظ صيغة كان بيرجع «قاعدة البيانات رفضت الحفظ».
-allow write: if isMainAdmin() && docId == 'messageTemplates'
+// 0.324 (موافقة محمود ٣٠ ديسمبر): نفس شروط الحقول بالحرف — اللي اتغير بس مين يقدر يكتب.
+allow write: if (isMainAdmin() || staffPerm('manageUsers')) && docId == 'messageTemplates'
 && request.resource.data.keys().hasOnly(['templates', 'updatedAt', 'updatedBy', 'updatedByUid'])
 && request.resource.data.templates is map
 && (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy is string)
@@ -596,7 +676,8 @@ match /faultLog/{faultId} {
 function attManager() { return isMainAdmin() || can('attManage'); }
 
 match /attSettings/{docId} {
-  allow read: if isMainAdmin() || activeStaff();
+  // 0.319: بيانات الحضور القديمة — القراءة لمدير الحضور أو المالك.
+  allow read: if isMainAdmin() || attManager();
   allow create, update: if isMainAdmin() && docId == 'general'
     && request.resource.data.keys().hasOnly(['law', 'payoutFrom', 'payoutTo', 'weekend', 'penaltyTypes', 'places', 'viewers', 'notifyUsers'])
     && request.resource.data.law is map
@@ -610,7 +691,8 @@ match /attSettings/{docId} {
 }
 
 match /attEmployees/{empId} {
-  allow read: if isMainAdmin() || activeStaff();
+  // 0.319: بيانات الحضور القديمة — القراءة لمدير الحضور أو المالك.
+  allow read: if isMainAdmin() || attManager();
   allow create, update: if attManager()
     && request.resource.data.keys().hasOnly(['name', 'code', 'role'])
     && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 80
@@ -620,7 +702,8 @@ match /attEmployees/{empId} {
 }
 
 match /attPlaces/{placeId} {
-  allow read: if isMainAdmin() || activeStaff();
+  // 0.319: بيانات الحضور القديمة — القراءة لمدير الحضور أو المالك.
+  allow read: if isMainAdmin() || attManager();
   allow create, update: if attManager()
     && request.resource.data.keys().hasOnly(['id', 'name', 'lat', 'lng', 'radiusMeters', 'requirePhoto', 'requireGps', 'wifiSsid'])
     && request.resource.data.name is string && request.resource.data.name.size() <= 80
@@ -646,7 +729,8 @@ match /attPay/{techKey} {
 }
 
 match /attChecks/{checkId} {
-  allow read: if isMainAdmin() || activeStaff();
+  // 0.319: بيانات الحضور القديمة — القراءة لمدير الحضور أو المالك.
+  allow read: if isMainAdmin() || attManager();
   allow create: if (isMainAdmin() || activeStaff())
     && request.resource.data.keys().hasOnly(['technician', 'placeId', 'placeName', 'kind', 'at', 'photo', 'lat', 'lng', 'distanceMeters', 'address', 'wifiMatched', 'device', 'verdict', 'reason', 'approvedBy'])
     && request.resource.data.technician is string && request.resource.data.technician.size() >= 1 && request.resource.data.technician.size() <= 80
@@ -664,7 +748,8 @@ match /attChecks/{checkId} {
 }
 
 match /attLeaves/{leaveId} {
-  allow read: if isMainAdmin() || activeStaff();
+  // 0.319: بيانات الحضور القديمة — القراءة لمدير الحضور أو المالك.
+  allow read: if isMainAdmin() || attManager();
   allow create: if (isMainAdmin() || activeStaff())
     && request.resource.data.keys().hasOnly(['technician', 'from', 'to', 'days', 'status', 'note', 'createdAt'])
     && request.resource.data.technician is string && request.resource.data.technician.size() >= 1 && request.resource.data.technician.size() <= 80
@@ -681,8 +766,26 @@ match /attLeaves/{leaveId} {
   allow delete: if isMainAdmin();
 }
 
+// 0.14.306: مجموعتان كانتا في قايمة النسخة الاحتياطية ومالهمش أي قاعدة —
+// فكل نسخة كانت بتطلع «اتخطى» (permission-denied) من غير سبب واضح لمحمود.
+// إضافات الأجر القديمة (attPayExtras) والاسم الأقدم (dayExtras): قراءة للمدير والموظف،
+// وكتابة للمدير أو صاحب صلاحية إدارة الحضور — عشان الاستعادة من نسخة تقدر تكتبها.
+match /attPayExtras/{extraId} {
+  // 0.319: بيانات الحضور القديمة — القراءة لمدير الحضور أو المالك.
+  allow read: if isMainAdmin() || attManager();
+  allow create, update: if attManager();
+  allow delete: if isMainAdmin();
+}
+match /dayExtras/{extraId} {
+  // 0.319: بيانات الحضور القديمة — القراءة لمدير الحضور أو المالك.
+  allow read: if isMainAdmin() || attManager();
+  allow create, update: if attManager();
+  allow delete: if isMainAdmin();
+}
+
 match /attPenalties/{penaltyId} {
-  allow read: if isMainAdmin() || activeStaff();
+  // 0.319: بيانات الحضور القديمة — القراءة لمدير الحضور أو المالك.
+  allow read: if isMainAdmin() || attManager();
   allow create: if attManager()
     && request.resource.data.keys().hasOnly(['technician', 'type', 'amount', 'date', 'period', 'by'])
     && request.resource.data.technician is string && request.resource.data.technician.size() >= 1
@@ -692,7 +795,8 @@ match /attPenalties/{penaltyId} {
 }
 
 match /attAdvances/{advanceId} {
-  allow read: if isMainAdmin() || activeStaff();
+  // 0.319: بيانات الحضور القديمة — القراءة لمدير الحضور أو المالك.
+  allow read: if isMainAdmin() || attManager();
   allow create: if attManager()
     && request.resource.data.keys().hasOnly(['technician', 'amount', 'installments', 'paidInstallments', 'date', 'by'])
     && request.resource.data.technician is string && request.resource.data.technician.size() >= 1
@@ -705,7 +809,8 @@ match /attAdvances/{advanceId} {
 }
 
 match /attHolidays/{holidayId} {
-  allow read: if isMainAdmin() || activeStaff();
+  // 0.319: بيانات الحضور القديمة — القراءة لمدير الحضور أو المالك.
+  allow read: if isMainAdmin() || attManager();
   allow create, update: if attManager()
     && request.resource.data.keys().hasOnly(['date', 'name', 'paid']);
   allow delete: if isMainAdmin();
@@ -726,6 +831,12 @@ allow read: if isMainAdmin() || can('voucherList') || can('viewCashbox') || can(
 allow create: if isMainAdmin() || can('voucherIn') || can('voucherOut');
 allow update: if isMainAdmin() || can('voucherIn') || can('voucherOut');
 allow delete: if isMainAdmin();
+// 0.319 (قرار محمود ٢٩ ديسمبر): صورة التحويل بتتحفظ على السند نفسه — «تصفية عهدة».
+match /photos/{photoId} {
+allow read: if isMainAdmin() || can('voucherList') || can('viewCashbox') || can('viewFinance');
+allow create, update: if isMainAdmin() || can('voucherIn') || can('voucherOut');
+allow delete: if isMainAdmin();
+}
 }
 
 // ===== 0.14.161 — قسم الحضور والموظفين الجديد (كوليكشنات مستقلة، والقديم ما اتلمسش) =====
@@ -733,15 +844,61 @@ allow delete: if isMainAdmin();
 // الموظف بيقرأ ملفه هو بس (بمطابقة technicianName) وبيقرأ بصماته هو بس.
 // سجل التعديل hrEdits ما بيتعدلش ولا بيتمسح — ده سجل قانوني.
 
-match /hrEmployees/{employeeId} {
+// 0.320 (قرار محمود ٢٩ ديسمبر): حركات الموظف في كوليكشن واحد.
+// القراءة: المالك · مدير الحضور · الموظف لسطره. الإنشاء: المالك أو مدير الحضور.
+// التعديل ممنوع، والمسح للمالك بس (زي attPenalties). السجل بيقرا اتحاد من ده
+// + hrPenalties + attAdvances القديمة — من غير أي ترحيل ولا لمس لمستند قديم.
+match /hrEmployeeMoves/{moveId} {
   allow read: if isMainAdmin() || attManager()
-    || (activeStaff() && resource.data.get('name', '') == profile().get('technicianName', ''));
-  allow create, update: if attManager()
-    && request.resource.data.keys().hasOnly(['code','name','job','section','payType','shiftStart','shiftEnd','graceMinutes','pin','placeId','nationalId','phone','address','startDate','active','docs','visibility','notify','rate','wageHistory'])
+    || (activeStaff() && resource.data.get('byUid', '') == request.auth.uid);
+  allow create: if (isMainAdmin() || attManager())
+    && request.resource.data.type in ['advance','deduction','penalty','collect','revenue','custody','bonus']
+    && request.resource.data.amount is number && request.resource.data.amount > 0
+    && request.resource.data.date is string && request.resource.data.date.size() == 10
+    && request.resource.data.code is string && request.resource.data.code.size() >= 1
+    && request.resource.data.keys().hasOnly(['employeeId','code','name','type','amount','date','note','by','byUid','byCode','branchId','createdAt']);
+  allow update: if false;
+  allow delete: if isMainAdmin();
+}
+
+// 0.320 (قرار محمود ٢٩ ديسمبر): الجزاءات — سجل حقيقي بنوع وقيمة وتاريخ ومين سجّلها.
+// النوع: خصم يوم (المرتب ÷ ٣٠) · خصم نصف يوم (÷ ٦٠) · مبلغ بالجنيه.
+// القراءة: المالك · مدير الحضور · الموظف لسطره. الكتابة: المالك أو مدير الحضور.
+// مفيش تعديل ولا مسح: التصحيح بجزاء عكسي مسجّل.
+match /hrPenalties/{penaltyId} {
+  allow read: if isMainAdmin() || attManager()
+    || (activeStaff() && resource.data.get('empUid', '') == request.auth.uid);
+  allow create: if (isMainAdmin() || attManager())
+    && request.resource.data.kind in ['day', 'half', 'amount']
+    && request.resource.data.amount is number && request.resource.data.amount >= 0
+    && request.resource.data.date is string && request.resource.data.date.size() == 10
+    && request.resource.data.createdBy == request.auth.uid
+    && request.resource.data.keys().hasOnly(['empUid','empCode','empName','kind','amount','date','note','byName','byUid','createdBy','branchId','at']);
+  allow update, delete: if false;
+}
+
+match /hrEmployees/{employeeId} {
+  // 0.319 (قرار محمود ٢٩ ديسمبر): كل موظف يقرا ملفه هو — بالـuid الأول، وبعدها
+  // بـloginName لو الموظف قديم وملوش uid، والاسم آخر حل (فيه اتنين اسمهم محمود).
+  allow read: if isMainAdmin() || attManager()
+    || (activeStaff() && (
+         resource.data.get('uid', '') == request.auth.uid
+         || (resource.data.get('uid', '') == ''
+             && resource.data.get('loginName', '') != ''
+             && resource.data.get('loginName', '') == profile().get('username', ''))
+         || (resource.data.get('uid', '') == ''
+             && resource.data.get('loginName', '') == ''
+             && resource.data.get('name', '') == profile().get('technicianName', ''))
+       ));
+  // 0.323: ملفات الموظفين لمدير الحضور أو أي حساب عنده «تعديل الموظفين».
+  allow create, update: if (attManager() || staffPerm('editEmployees'))
+    && request.resource.data.keys().hasOnly(['code','name','job','section','payType','shiftStart','shiftEnd','graceMinutes','pin','placeId','nationalId','phone','address','startDate','active','docs','visibility','notify','rate','wageHistory','uid','loginName'])
+    && request.resource.data.get('uid', '') is string && request.resource.data.get('uid', '').size() <= 128
+    && request.resource.data.get('loginName', '') is string && request.resource.data.get('loginName', '').size() <= 40
     && request.resource.data.keys().hasAll(['code','name','job','section','payType','shiftStart','shiftEnd','graceMinutes','active'])
     && request.resource.data.code is string && request.resource.data.code.size() >= 1 && request.resource.data.code.size() <= 20
     && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 120
-    && request.resource.data.job is string && request.resource.data.job in ['فني','سكرتير','أمين مخزن','سواق','بنجاني']
+    && request.resource.data.job is string && request.resource.data.job in ['فني','سكرتير','محاسب','سواق','أمين مخزن','مساعد']
     && request.resource.data.section is string && request.resource.data.section in ['الأمريكية للصيانة','محمود مهدي صيانة']
     && request.resource.data.payType is string && request.resource.data.payType in ['شهري','يومي','بالساعة']
     && request.resource.data.shiftStart is string && request.resource.data.shiftStart.size() <= 10
@@ -759,7 +916,8 @@ match /hrEmployees/{employeeId} {
     && request.resource.data.get('notify', true) is bool
     && request.resource.data.get('rate', 0) is number && request.resource.data.get('rate', 0) >= 0 && request.resource.data.get('rate', 0) <= 100000000
     && request.resource.data.get('wageHistory', []) is list && request.resource.data.get('wageHistory', []).size() <= 200;
-  allow delete: if isMainAdmin();
+  // 0.323: حذف الموظف للحساب الإداري — والتطبيق بيرفض الحذف لو فيه بصمات/إجازات/مرتبات.
+  allow delete: if isMainAdmin() || staffPerm('editEmployees');
 }
 
 match /hrPunches/{punchId} {
@@ -820,7 +978,8 @@ match /hrMonths/{monthId} {
 }
 
 match /hrSettings/{docId} {
-  allow read: if isMainAdmin() || attManager();
+  // 0.319 (قرار محمود ٢٩ ديسمبر): الموظف لازم يقرا مواعيد الشيفت عشان «حسابي» تحسب صح.
+  allow read: if isMainAdmin() || attManager() || activeStaff();
   allow create, update: if attManager() && docId == 'general'
     && request.resource.data.keys().hasOnly(['restDaysPerWeek','restWeekdays','leaveTypes','leaveBalanceDays','holidays','verifyPolicy','dayCutoffHour','monthDays','places','updatedAt','updatedBy'])
     && request.resource.data.restDaysPerWeek is int && request.resource.data.restDaysPerWeek >= 0 && request.resource.data.restDaysPerWeek <= 2
@@ -848,6 +1007,51 @@ match /techPayouts/{payoutId} {
     && request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 300
     && request.resource.data.byUid == request.auth.uid;
   allow update, delete: if isMainAdmin();
+}
+
+
+// 0.14.318 (طلب محمود ٢٩ ديسمبر): السلف بقت حركة خزنة بتتسجل على الموظف.
+// الحقول: empUid (حساب الموظف لو له حساب)، empCode، empName، amount، at،
+// byName، byUid، branchId، note، cashboxTxId (ربط بحركة الخزنة).
+// الكتابة زي أي مصروف خزنة (addExpense)، والتعديل والمسح للمالك بس،
+// والقراءة: المالك + مين يشوف التقارير المالية + الموظف لسلفه هو.
+match /advances/{advanceId} {
+  allow read: if isMainAdmin()
+    || can('viewMoneyReports')
+    || (activeStaff() && resource.data.get('empUid', '') == request.auth.uid);
+  allow create: if (isMainAdmin() || can('addExpense'))
+    && request.resource.data.keys().hasOnly(['empUid','empCode','empName','amount','at','byName','byUid','branchId','note','cashboxTxId'])
+    && request.resource.data.amount is number && request.resource.data.amount > 0 && request.resource.data.amount <= 10000000
+    && request.resource.data.empName is string && request.resource.data.empName.size() > 0 && request.resource.data.empName.size() <= 120
+    && request.resource.data.get('empCode', '') is string && request.resource.data.get('empCode', '').size() <= 20
+    && request.resource.data.get('empUid', '') is string && request.resource.data.get('empUid', '').size() <= 128
+    && request.resource.data.at is string && request.resource.data.at.size() <= 40
+    && request.resource.data.byName is string && request.resource.data.byName.size() <= 120
+    && request.resource.data.get('byUid', '') is string && request.resource.data.get('byUid', '').size() <= 128
+    && request.resource.data.get('branchId', '') is string && request.resource.data.get('branchId', '').size() <= 60
+    && request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 200
+    && request.resource.data.get('cashboxTxId', '') is string && request.resource.data.get('cashboxTxId', '').size() <= 128;
+  // السلفة ما تتعدلش ولا تتمسح — التصحيح بحركة عكسية مسجلة، زي أي فلوس في الخزنة.
+  allow update, delete: if false;
+}
+
+
+match /techDueTotals/{techId} {
+  // 0.14.309 (موافقة محمود ٢٩ ديسمبر): المستند المجمّع لمستحق الفني — قفل الصرف.
+  // اللي القواعد بتقدر تعمله: مين يكتب، وأنهي حقول، وإن المستحق ما يكونش سالب، ومفيش حذف.
+  // اللي القواعد **ما تقدرش** تعمله: تعرف إن الكتابة جاية من ترانزاكشن ولا لأ —
+  // فالقفل نفسه (منع الصرف مرتين من جهازين) في كود الترانزاكشن في التطبيق.
+  allow read: if isMainAdmin() || can('viewFinance') || can('viewMoneyReports') || can('attManage');
+  allow create, update: if (isMainAdmin() || can('viewFinance') || can('attManage'))
+    && request.resource.data.keys().hasOnly(['technician','paid','due','at','byUid','byName','lastPayoutId'])
+    && request.resource.data.keys().hasAll(['technician','paid','due','byUid'])
+    && request.resource.data.technician is string && request.resource.data.technician.size() >= 1 && request.resource.data.technician.size() <= 80
+    && request.resource.data.paid is number && request.resource.data.paid >= 0 && request.resource.data.paid <= 100000000000
+    && request.resource.data.due is number && request.resource.data.due >= 0 && request.resource.data.due <= 1000000000
+    && request.resource.data.get('at', '') is string && request.resource.data.get('at', '').size() <= 40
+    && request.resource.data.get('lastPayoutId', '') is string && request.resource.data.get('lastPayoutId', '').size() <= 200
+    && request.resource.data.byUid == request.auth.uid;
+  allow delete: if isMainAdmin();
 }
 
 
@@ -886,6 +1090,45 @@ match /hrDocs/{docId} {
     && request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 300
     && request.resource.data.get('superseded', false) is bool
     && request.resource.data.get('renewedFrom', '') is string && request.resource.data.get('renewedFrom', '').size() <= 60;
+  allow delete: if isMainAdmin();
+}
+
+// ===== 0.14.309 — جلسات الجرد (طلب محمود ٢٩ ديسمبر) =====
+// الشاشة كانت موجودة في التطبيق والمجموعة مالهاش أي قاعدة، فكل قراءة وكتابة عليها
+// كانت بتترفض. البلوك ده هو اللي بيتنشر مع الإصدار.
+// القراءة: المدير بيقرا الكل، والموظف بيقرا جلساته هو بس — نفس فلتر الاستعلام في الشاشة
+// (where byUid == uid) بالحرف، عشان فايرستور ما يرفضش الاستعلام كله.
+// الكتابة: الجلسة بتتعمل باسم صاحبها وفرعه، واللي بيعدّل الأصناف والقفل هو صاحبها،
+// والحذف للمدير بس.
+match /stockCounts/{sessionId} {
+  allow read: if isMainAdmin()
+    || (activeStaff() && resource.data.get('byUid', '') == request.auth.uid);
+  allow create: if isMainAdmin() || (activeStaff()
+    && request.resource.data.keys().hasOnly(['title','kind','branchId','byName','byUid','at','count','items','locked'])
+    && request.resource.data.title is string && request.resource.data.title.size() >= 1 && request.resource.data.title.size() <= 120
+    && request.resource.data.get('kind', 'devices') is string
+    && request.resource.data.get('kind', 'devices') in ['devices', 'products']
+    && request.resource.data.branchId == profile().branchId
+    && request.resource.data.byUid == request.auth.uid
+    && request.resource.data.byName == profile().displayName
+    && request.resource.data.at is string && request.resource.data.at.size() <= 40
+    && request.resource.data.count is number && request.resource.data.count >= 0
+    && request.resource.data.items is list && request.resource.data.items.size() <= 2000
+    && request.resource.data.locked is bool);
+  allow update: if isMainAdmin() || (activeStaff()
+    && resource.data.get('byUid', '') == request.auth.uid
+    && resource.data.get('branchId', '') == profile().branchId
+    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['items','count','locked','lockedByName','lockedAt'])
+    // 0.14.309 (مراجعة حارس السيستم): القفل يبقى قفل فعلي — بعد ما الجلسة تتقفل
+    // مفيش تعديل على items/count، ومفيش فك قفل. المدير الرئيسي برّه الشرط ده فوق.
+    && (resource.data.get('locked', false) != true
+      || (request.resource.data.get('locked', false) == true
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['items','count'])))
+    && request.resource.data.get('byUid', '') == resource.data.get('byUid', '')
+    && request.resource.data.get('branchId', '') == resource.data.get('branchId', '')
+    && request.resource.data.count is number && request.resource.data.count >= 0
+    && request.resource.data.items is list && request.resource.data.items.size() <= 5000
+    && request.resource.data.locked is bool);
   allow delete: if isMainAdmin();
 }
 }
