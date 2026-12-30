@@ -187,7 +187,18 @@ allow update: if reasonOk(resource.data, request.resource.data) && (isMainAdmin(
 && request.resource.data.get('technician', '') == resource.data.get('technician', '')
 && request.resource.data.lastEditedBy == profile().displayName
 && request.resource.data.updatedBy == request.auth.uid) || (techOwnsOrder(resource.data)
-&& request.resource.data.diff(resource.data).affectedKeys().hasOnly(['techState', 'techClosed', 'techNote', 'techUpdatedAt', 'status', 'statusHistory', 'updated', 'lastEditedBy', 'updatedBy'])
+&& request.resource.data.diff(resource.data).affectedKeys().hasOnly(['techState', 'techClosed', 'techNote', 'techUpdatedAt', 'status', 'statusHistory', 'updated', 'lastEditedBy', 'updatedBy',
+// 0.14.328: التسليم من حساب الفني — نفس حقول deliverDevice (devices.dart:401-436)
+'devices', 'labor', 'parts', 'partsCost', 'techPay', 'cost', 'statusReason', 'deliveredAt', 'deliveredBy'])
+&& request.resource.data.get('devices', []) is list
+&& request.resource.data.get('devices', []).size() <= 30
+&& request.resource.data.get('labor', 0) is number && request.resource.data.get('labor', 0) >= 0
+&& request.resource.data.get('parts', 0) is number && request.resource.data.get('parts', 0) >= 0
+&& request.resource.data.get('partsCost', 0) is number && request.resource.data.get('partsCost', 0) >= 0
+&& request.resource.data.get('techPay', 0) is number && request.resource.data.get('techPay', 0) >= 0
+&& request.resource.data.get('cost', 0) is number && request.resource.data.get('cost', 0) >= 0
+&& request.resource.data.get('deliveredAt', '') is string
+&& request.resource.data.get('deliveredBy', '') is string
 && request.resource.data.get('technicianUid', '') == resource.data.get('technicianUid', '')
 && request.resource.data.get('technician', '') == resource.data.get('technician', '')
 && request.resource.data.get('technicianCode', '') == resource.data.get('technicianCode', '')
@@ -216,13 +227,13 @@ allow create, update: if isMainAdmin() || (can('editTickets') && !isTechAccount(
 && pid.matches('^p([1-9]|[1-5][0-9]|60)$')
 && request.resource.data.data is string
 && request.resource.data.data.size() <= 300000
-&& request.resource.data.kind in ['pickup', 'repair', 'delivery', 'general']
+&& request.resource.data.kind in ['pickup', 'repair', 'delivery', 'general', 'signature']
 && request.resource.data.by == profile().displayName) || (techOwnsOrder(get(/databases/$(database)/documents/workOrders/$(orderId)).data)
     && techOpenOrder(get(/databases/$(database)/documents/workOrders/$(orderId)).data)
     && pid.matches('^p([1-9]|[1-5][0-9]|60)$')
     && request.resource.data.data is string
     && request.resource.data.data.size() <= 300000
-    && request.resource.data.kind in ['pickup', 'repair', 'delivery', 'general']
+    && request.resource.data.kind in ['pickup', 'repair', 'delivery', 'general', 'signature']
     && request.resource.data.by == profile().displayName);
 allow delete: if isMainAdmin() || (can('editTickets')
 && get(/databases/$(database)/documents/workOrders/$(orderId)).data.branchId == profile().branchId);
@@ -615,7 +626,7 @@ allow write: if (isMainAdmin() || staffPerm('manageUsers')) && docId == 'message
 match /activity/{activityId} {
 allow read: if isMainAdmin() || activeStaff();
 allow create: if (isMainAdmin() || activeStaff())
-&& request.resource.data.keys().hasOnly(['text', 'kind', 'ticketId', 'by', 'byUid', 'at'])
+&& request.resource.data.keys().hasOnly(['text', 'kind', 'ticketId', 'by', 'byUid', 'byCode', 'auto', 'at'])
 && request.resource.data.text is string
 && request.resource.data.text.size() <= 800
 && request.resource.data.kind is string
