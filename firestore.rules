@@ -44,6 +44,14 @@ return signedIn() && !isMainAdmin() && activeStaff() && profile().get('perms', {
 function techOwnsOrder(data) {
 return isTechAccount() && request.auth.uid != '' && data.get('technicianUid', '') == request.auth.uid;
 }
+// 0.14.333 (عيب عدادات الفني ١:٣٨ ص): البلاغ اللي اتسند بالكود أو بالاسم قبل ربط الحساب
+// مكتوب عليه technicianCode / technician بس، فحساب الفني مش قادر يقراه.
+// الدالة دي بتسمح له يقرا البلاغ اللي كوده أو اسمه الفني عليه — بلاغاته هو بس.
+function techCodeOwnsOrder(data) {
+return isTechAccount() && request.auth.uid != ''
+&& ((data.get('technicianCode', '') != '' && data.get('technicianCode', '').upper() == profile().get('username', '').upper())
+|| (data.get('technician', '') != '' && data.get('technician', '') == profile().get('technicianName', '')));
+}
 // 0.321 (قرار محمود ٢٩ ديسمبر ٢٠٢٦): البلاغ المقفول = متسلّم، أو مقفول بالسبب
 // (كشف خارجي / رفض / رفض الإصلاح / ملغي). «كشف» داخلي مش مقفول — الجهاز لسه في العهدة.
 function isClosedOrder(data) {
@@ -69,6 +77,10 @@ match /users/{uid} {
 allow read: if isMainAdmin() || (signedIn() && request.auth.uid == uid);
 // 0.323: إنشاء/تعديل الحسابات لحساب عنده «إدارة المستخدمين». الحذف لصاحب الحساب بس.
 allow create, update: if isMainAdmin() || staffPerm('manageUsers');
+// 0.14.333: الفني يكتب اسمه الفني على مستنده هو بس (مفتاح واحد) — عشان المطابقة بالاسم تشتغل.
+allow update: if signedIn() && request.auth.uid == uid
+&& request.resource.data.diff(resource.data).affectedKeys().hasOnly(['technicianName'])
+&& request.resource.data.technicianName is string;
 allow delete: if isMainAdmin();
 match /drafts/{did} {
 // 0.14.309 (موافقة محمود ٢٩ ديسمبر): المسودات كانت بتتقرا وتتكتب لصاحبها بس،
@@ -146,6 +158,8 @@ return newD.get('statusHistory', []) == oldD.get('statusHistory', [])
 match /workOrders/{orderId} {
 allow read: if canReadOrder(resource.data);
 allow read: if techOwnsOrder(resource.data) && techOpenOrder(resource.data);
+// 0.14.333: نفس القراءة لبلاغات الفني المطابقة بالكود أو بالاسم (مفتوح بس).
+allow read: if techCodeOwnsOrder(resource.data) && techOpenOrder(resource.data);
 allow create: if isMainAdmin() || (can('createTickets')
 && request.resource.data.ticketNo == orderId
 && (orderId.matches('BL-[0-9]+') || orderId.matches('^[0-9]+$'))
