@@ -77,6 +77,10 @@ match /users/{uid} {
 allow read: if isMainAdmin() || (signedIn() && request.auth.uid == uid);
 // 0.323: إنشاء/تعديل الحسابات لحساب عنده «إدارة المستخدمين». الحذف لصاحب الحساب بس.
 allow create, update: if isMainAdmin() || staffPerm('manageUsers');
+allow update: if signedIn() && request.auth.uid == uid
+&& request.resource.data.diff(resource.data).affectedKeys().hasOnly(['technicianName','technicianCode'])
+&& request.resource.data.technicianCode is string
+&& request.resource.data.technicianName is string;
 // 0.14.333: الفني يكتب اسمه الفني على مستنده هو بس (مفتاح واحد) — عشان المطابقة بالاسم تشتغل.
 allow update: if signedIn() && request.auth.uid == uid
 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['technicianName'])
