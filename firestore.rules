@@ -350,7 +350,7 @@ allow create: if (isMainAdmin() || can('createTickets'))
 allow update, delete: if isMainAdmin();
 }
 match /centers/{centerId} {
-allow read: if isMainAdmin() || activeStaff();
+allow read: if isMainAdmin() || (activeStaff() && (can('branches') || can('createTickets')));
 allow create, update: if isMainAdmin()
 && request.resource.data.keys().hasOnly(['name', 'phone', 'geo'])
 && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
@@ -359,7 +359,7 @@ allow create, update: if isMainAdmin()
 allow delete: if isMainAdmin();
 }
 match /suppliers/{supplierId} {
-allow read: if isMainAdmin() || activeStaff();
+allow read: if isMainAdmin() || (activeStaff() && (can('purchaseReceipts') || can('addPurchase')));
 allow create, update: if isMainAdmin()
 && request.resource.data.keys().hasOnly(['name', 'phone', 'what', 'notes', 'code', 'geo'])
 && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
@@ -370,7 +370,7 @@ allow create, update: if isMainAdmin()
 allow delete: if isMainAdmin();
 }
 match /products/{productId} {
-allow read: if isMainAdmin() || activeStaff();
+allow read: if isMainAdmin() || (activeStaff() && (can('inventory') || can('saleInvoices')));
 allow create: if (isMainAdmin() || activeStaff())
 && request.resource.data.keys().hasOnly(['name', 'type', 'price', 'cost', 'warranty', 'notes', 'status', 'qty', 'unit', 'soldName', 'soldPhone', 'soldPrice', 'soldAt', 'createdAt', 'createdBy', 'code'])
 && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
@@ -409,7 +409,7 @@ allow update: if (isMainAdmin() || (activeStaff()
 && (!('createdBy' in request.resource.data) || (request.resource.data.createdBy is string && request.resource.data.createdBy.size() <= 120));
 allow delete: if isMainAdmin();
 match /sales/{sid} {
-allow read: if isMainAdmin() || activeStaff();
+allow read: if isMainAdmin() || (activeStaff() && (can('saleInvoices') || can('viewMoneyReports') || can('viewProfit') || can('viewReports')));
 allow create: if (isMainAdmin() || activeStaff())
 && request.resource.data.keys().hasOnly(['buyerName', 'buyerPhone', 'qty', 'unitPrice', 'total', 'at', 'by', 'listPrice', 'discount', 'cost', 'costTotal', 'profit', 'invoiceNo'])
 && (!('invoiceNo' in request.resource.data) || (request.resource.data.invoiceNo is string && request.resource.data.invoiceNo.size() <= 40))
@@ -451,7 +451,7 @@ allow delete: if isMainAdmin();
 }
 }
 match /deviceCatalog/{id} {
-allow read: if isMainAdmin() || activeStaff();
+allow read: if isMainAdmin() || (activeStaff() && (can('catalog') || can('createTickets')));
 allow create, update: if isMainAdmin() || activeStaff()
 && request.resource.data.keys().hasOnly(['brand', 'model', 'type', 'by', 'updatedAt', 'barcode', 'details', 'serials', 'lastOrder', 'archived', 'createdAt', 'mergedInto', 'keywords', 'machineName', 'mergedAt', 'mergeFields', 'mergeTickets', 'mergeOrderIds', 'mergeOrders', 'photoOrderId', 'photoPhotoId'])
 && request.resource.data.model is string && request.resource.data.model.size() >= 1 && request.resource.data.model.size() <= 120
@@ -485,7 +485,7 @@ allow delete: if isMainAdmin() || activeStaff();
 }
 }
 match /salesInvoices/{id} {
-allow read: if isMainAdmin() || activeStaff();
+allow read: if isMainAdmin() || (activeStaff() && (can('saleInvoices') || can('viewMoneyReports')));
 allow create: if isMainAdmin() || activeStaff()
 && request.resource.data.keys().hasOnly(['invoiceNo', 'buyerName', 'buyerPhone', 'partyKey', 'customerId', 'customerCode', 'items', 'subtotal', 'discount', 'total', 'paid', 'collected', 'at', 'by', 'branchId', 'notes', 'returns', 'isReturn', 'returnOf'])
 && (!('customerId' in request.resource.data) || (request.resource.data.customerId is string && request.resource.data.customerId.size() <= 80))
@@ -507,7 +507,7 @@ match /{path=**}/sales/{sid} {
 allow read: if isMainAdmin() || activeStaff();
 }
 match /devices/{deviceId} {
-allow read: if isMainAdmin() || activeStaff();
+allow read: if isMainAdmin() || (activeStaff() && (can('inventory') || can('catalog') || can('createTickets')));
 // 0.14.242: أنواع الأجهزة بقت بيانات كاملة — أيقونة وترتيب ومفتاح نشط.
 // الصلاحية زي ما هي (مدير أو موظف نشط)؛ الحقول الجديدة كلها اختيارية فالسجلات القديمة ما تتأثرش.
 allow create, update: if (isMainAdmin() || activeStaff())
@@ -527,7 +527,7 @@ allow delete: if isMainAdmin();
 match /technicians/{techId} {
 // 0.14.313 (طلب محمود ٢٩ ديسمبر): حساب الفني ما يقرأش قايمة الفنيين — بيانات
 // الموظفين والفنيين التانيين مش شغله. باقي الموظفين زي ما هم.
-allow read: if isMainAdmin() || (activeStaff() && !isTechAccount());
+allow read: if isMainAdmin() || (activeStaff() && !isTechAccount() && (can('viewTechnicians') || can('editEmployees') || can('attManage')));
 // 0.323: ملفات الفنيين لحساب عنده «تعديل الموظفين» أو «إدارة المستخدمين»، مع نفس كل القيود.
 // 0.324 (طلب محمود ٣٠ ديسمبر): «الفني» موظف وظيفته «فني» — فسجل الفني بيتكتب من
 // نفس اللي بيحرّر ملف الموظف (مدير الحضور أو صاحب «تعديل الموظفين»)، ومش مفتوح لأي حساب.
@@ -556,7 +556,7 @@ allow delete: if isMainAdmin() || staffPerm('editEmployees');
 }
 match /customers/{customerId} {
 // 0.14.313: قايمة العملاء مقفولة على حساب الفني (مش شغله)، ومفتوحة لباقي الموظفين.
-allow read: if isMainAdmin() || (activeStaff() && !isTechAccount());
+allow read: if isMainAdmin() || (activeStaff() && !isTechAccount() && can('customers'));
 allow create: if (isMainAdmin() || can('createTickets'))
 && request.resource.data.keys().hasOnly(['code', 'name', 'phone', 'phone2', 'landline', 'nameKey', 'phoneKey', 'phone2Key', 'landlineKey', 'active', 'source', 'createdAt', 'updatedAt', 'branchId', 'note', 'geo', 'nameHistory', 'blocked', 'blockedReason', 'blockedAt', 'blockedBy'])
 && request.resource.data.code is string
@@ -663,7 +663,7 @@ allow create: if signedIn() && activeStaff()
 allow read, update, delete: if isMainAdmin() || staffPerm('manageUsers');
 }
 match /deleteRequests/{ticketNo} {
-allow read: if isMainAdmin() || (activeStaff() && resource.data.branchId == profile().branchId);
+allow read: if isMainAdmin() || (activeStaff() && can('deleteRequests') && resource.data.branchId == profile().branchId);
 allow create: if isMainAdmin() || (can('editTickets') && !can('deleteTickets')
 && request.resource.data.ticketNo == ticketNo
 && (ticketNo.matches('BL-[0-9]+') || ticketNo.matches('^[0-9]+$'))
