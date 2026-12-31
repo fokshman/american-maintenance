@@ -651,6 +651,13 @@ allow create: if (isMainAdmin() || activeStaff())
 allow update: if false;
 allow delete: if isMainAdmin();
 }
+match /passwordRequests/{id} {
+allow create: if signedIn() && activeStaff()
+&& request.resource.data.keys().hasOnly(['uid','code','name','loginName','at','status','by'])
+&& request.resource.data.uid == request.auth.uid
+&& request.resource.data.status == 'pending';
+allow read, update, delete: if isMainAdmin() || staffPerm('manageUsers');
+}
 match /deleteRequests/{ticketNo} {
 allow read: if isMainAdmin() || (activeStaff() && resource.data.branchId == profile().branchId);
 allow create: if isMainAdmin() || (can('editTickets') && !can('deleteTickets')
