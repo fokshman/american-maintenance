@@ -44,7 +44,10 @@ return signedIn() && !isMainAdmin() && activeStaff() && profile().get('perms', {
 function techOwnsOrder(data) {
 return isTechAccount() && (
 (data.get('technicianUid', '') != '' && data.get('technicianUid', '') == request.auth.uid)
-|| (profile().get('technicianCode', '') != '' && data.get('technicianCode', '') == profile().get('technicianCode', ''))
+|| (data.get('technicianCode', '') is string
+&& profile().get('technicianCode', '') is string
+&& data.get('technicianCode', '').upper() != ''
+&& data.get('technicianCode', '').upper() == profile().get('technicianCode', '').upper())
 );
 }
 // 0.14.333 (عيب عدادات الفني ١:٣٨ ص): البلاغ اللي اتسند بالكود أو بالاسم قبل ربط الحساب
