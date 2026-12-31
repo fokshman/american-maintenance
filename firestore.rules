@@ -49,7 +49,7 @@ return isTechAccount() && request.auth.uid != '' && data.get('technicianUid', ''
 // الدالة دي بتسمح له يقرا البلاغ اللي كوده أو اسمه الفني عليه — بلاغاته هو بس.
 function techCodeOwnsOrder(data) {
 return isTechAccount() && request.auth.uid != ''
-&& ((data.get('technicianCode', '') != '' && data.get('technicianCode', '').upper() == profile().get('username', '').upper())
+&& ((data.get('technicianCode', '') != '' && data.get('technicianCode', '').upper() == profile().get('technicianCode', profile().get('username', '')).upper())
 || (data.get('technician', '') != '' && data.get('technician', '') == profile().get('technicianName', '')));
 }
 // 0.321 (قرار محمود ٢٩ ديسمبر ٢٠٢٦): البلاغ المقفول = متسلّم، أو مقفول بالسبب
