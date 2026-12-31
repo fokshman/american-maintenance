@@ -42,7 +42,10 @@ function isTechAccount() {
 return signedIn() && !isMainAdmin() && activeStaff() && profile().get('perms', {}).get('techMode', false) == true;
 }
 function techOwnsOrder(data) {
-return isTechAccount() && request.auth.uid != '' && data.get('technicianUid', '') == request.auth.uid;
+return isTechAccount() && (
+(data.get('technicianUid', '') != '' && data.get('technicianUid', '') == request.auth.uid)
+|| (profile().get('technicianCode', '') != '' && data.get('technicianCode', '') == profile().get('technicianCode', ''))
+);
 }
 // 0.14.333 (عيب عدادات الفني ١:٣٨ ص): البلاغ اللي اتسند بالكود أو بالاسم قبل ربط الحساب
 // مكتوب عليه technicianCode / technician بس، فحساب الفني مش قادر يقراه.
