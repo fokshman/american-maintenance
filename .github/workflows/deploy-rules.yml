@@ -2,12 +2,65 @@ name: نشر قواعد فايرستور
 
 on:
   push:
+    branches: [main]
     paths:
       - 'firestore.rules'
   workflow_dispatch:
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: تنزيل الريبو
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: فحص ملف القواعد
+        run: |
+          set -euo pipefail
+          test -s firestore.rules
+          head -1 firestore.rules | grep -q "rules_version"
+          python3 - <<'PY'
+          import re, subprocess, sys
+
+          cur = open('firestore.rules', encoding='utf-8').read()
+
+          opens, closes = cur.count('{'), cur.count('}')
+          if opens != closes:
+              sys.exit(f'FAIL: braces not balanced: {opens} vs {closes}')
+
+          for block in ('workOrders', 'customers', 'users', 'settings'):
+              if f'match /{block}/' not in cur:
+                  sys.exit(f'FAIL: missing required block: {block}')
+
+          def n_if_true(s):
+              return len(re.findall(r'\bif\s+true\b', s))
+
+          def n_has_only(s):
+              return s.count('hasOnly(')
+
+          prev = subprocess.run(['git', 'show', 'HEAD~1:firestore.rules'],
+                                capture_output=True, text=True)
+          if prev.returncode != 0 or not prev.stdout:
+              print('SKIP: no previous firestore.rules to compare against')
+              print('OK')
+              sys.exit(0)
+
+          old_it, new_it = n_if_true(prev.stdout), n_if_true(cur)
+          if new_it > old_it:
+              sys.exit(f'FAIL: if true increased: {old_it} -> {new_it}')
+
+          old_ho, new_ho = n_has_only(prev.stdout), n_has_only(cur)
+          if new_ho < old_ho:
+              sys.exit(f'FAIL: hasOnly( decreased: {old_ho} -> {new_ho}')
+
+          print(f'OK: if true {old_it}->{new_it}, hasOnly( {old_ho}->{new_ho}')
+          PY
+
   deploy:
+    needs: validate
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: تنزيل الريبو
