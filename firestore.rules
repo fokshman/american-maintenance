@@ -1207,5 +1207,23 @@ match /stockCounts/{sessionId} {
     && request.resource.data.locked is bool);
   allow delete: if isMainAdmin();
 }
+match /auditLog/{entryId} {
+  allow create: if signedIn()
+    && request.resource.data.keys().hasOnly([
+         'screen', 'entity', 'entityId', 'action', 'note', 'changes',
+         'byName', 'byUid', 'at'
+       ])
+    && request.resource.data.byUid == request.auth.uid
+    && request.resource.data.screen is string
+    && request.resource.data.entity is string
+    && request.resource.data.action is string
+    && request.resource.data.action in ['create', 'update', 'delete', 'decide']
+    && request.resource.data.at is string
+    && request.resource.data.changes is list
+    && request.resource.data.changes.size() <= 40;
+  allow update, delete: if false;
+  allow read: if signedIn() && (isMainAdmin() || staffPerm('manageUsers'));
+}
+
 }
 }
