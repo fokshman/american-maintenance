@@ -69,6 +69,16 @@ return data.get('status', '') == 'تم التسليم'
 function techOpenOrder(data) {
 return !(data.get('status', '') in ['تم الإصلاح', 'في انتظار استلام العميل', 'جاهز للتسليم', 'تم التسليم', 'تم التسليم من الورشة', 'ملغي', 'رفض', 'رفض الإصلاح', 'تم الإرسال', 'كشف', 'انتظار التسليم']);
 }
+// 0.14.362 (طلب محمود): بلوك العميل — البلاغ اللي عليه العلامة يتقفل على التعديل،
+// إلا الكتابة اللي بتشيل العلامة نفسها.
+function orderBlockClearing() {
+  return request.resource.data.get('customerBlocked', false) != true
+    && request.resource.data.diff(resource.data).affectedKeys()
+         .hasOnly(['customerBlocked', 'customerBlockedReason', 'customerBlockedClearedAt', 'updated', 'updatedBy', 'lastEditedBy']);
+}
+function orderBlockOpen() {
+  return resource.data.get('customerBlocked', false) != true || orderBlockClearing();
+}
 function perms() { return profile().get('perms', {}); }
 function can(name) { return activeStaff() && perms().get(name, false) == true; }
 // 0.323 (قرار محمود ٥:٥٤ ص): الكتابة الإدارية بالصلاحية مش بالمالك.
@@ -241,7 +251,7 @@ allow update: if reasonOk(resource.data, request.resource.data) && (isMainAdmin(
 && request.resource.data.statusHistory.hasAll(resource.data.get('statusHistory', []))
 && request.resource.data.statusHistory.size() <= resource.data.get('statusHistory', []).size() + 1
 && request.resource.data.lastEditedBy == profile().displayName
-&& request.resource.data.updatedBy == request.auth.uid));
+&& request.resource.data.updatedBy == request.auth.uid)) && (isMainAdmin() || orderBlockOpen());
 allow delete: if !(resource.data.status in ['تم الإصلاح','في انتظار استلام العميل','جاهز للتسليم','تم التسليم','تم التسليم من الورشة','ملغي','رفض','رفض الإصلاح','تم الإرسال','كشف','انتظار التسليم','تركيب'])
       && (isMainAdmin() || (can('deleteTickets') && resource.data.branchId == profile().branchId));
 match /photos/{pid} {
@@ -568,7 +578,7 @@ match /customers/{customerId} {
 // 0.14.313: قايمة العملاء مقفولة على حساب الفني (مش شغله)، ومفتوحة لباقي الموظفين.
 allow read: if isMainAdmin() || (activeStaff() && !isTechAccount() && can('customers'));
 allow create: if (isMainAdmin() || can('createTickets'))
-&& request.resource.data.keys().hasOnly(['code', 'name', 'phone', 'phone2', 'landline', 'nameKey', 'phoneKey', 'phone2Key', 'landlineKey', 'active', 'source', 'createdAt', 'updatedAt', 'branchId', 'note', 'geo', 'nameHistory', 'blocked', 'blockedReason', 'blockedAt', 'blockedBy'])
+&& request.resource.data.keys().hasOnly(['code', 'name', 'phone', 'phone2', 'landline', 'nameKey', 'phoneKey', 'phone2Key', 'landlineKey', 'active', 'source', 'createdAt', 'updatedAt', 'branchId', 'note', 'geo', 'nameHistory', 'blocked', 'blockedReason', 'blockedAt', 'blockedBy', 'blockedByUid', 'unblockedAt', 'unblockedBy'])
 && request.resource.data.code is string
 && request.resource.data.code.size() >= 2 && request.resource.data.code.size() <= 12
 && request.resource.data.name is string
@@ -584,15 +594,22 @@ allow create: if (isMainAdmin() || can('createTickets'))
 && (!('blocked' in request.resource.data) || request.resource.data.blocked is bool)
 && (!('blockedReason' in request.resource.data) || (request.resource.data.blockedReason is string && request.resource.data.blockedReason.size() <= 200))
 && (!('blockedAt' in request.resource.data) || request.resource.data.blockedAt is string)
-&& (!('blockedBy' in request.resource.data) || (request.resource.data.blockedBy is string && request.resource.data.blockedBy.size() <= 80));
+&& (!('blockedBy' in request.resource.data) || (request.resource.data.blockedBy is string && request.resource.data.blockedBy.size() <= 80))
+// 0.14.362: عميل جديد معلَّم من الأول = نفس صلاحية حقول البلوك (مش createTickets).
+&& (!request.resource.data.keys().hasAny(['blocked', 'blockedReason', 'blockedAt', 'blockedBy', 'blockedByUid', 'unblockedAt', 'unblockedBy'])
+    || isMainAdmin() || can('deleteTickets'));
 allow update: if (isMainAdmin() || can('createTickets'))
 && request.resource.data.code == resource.data.code
-&& request.resource.data.keys().hasOnly(['code', 'name', 'phone', 'phone2', 'landline', 'nameKey', 'phoneKey', 'phone2Key', 'landlineKey', 'active', 'source', 'createdAt', 'updatedAt', 'branchId', 'note', 'geo', 'nameHistory', 'blocked', 'blockedReason', 'blockedAt', 'blockedBy'])
+&& request.resource.data.keys().hasOnly(['code', 'name', 'phone', 'phone2', 'landline', 'nameKey', 'phoneKey', 'phone2Key', 'landlineKey', 'active', 'source', 'createdAt', 'updatedAt', 'branchId', 'note', 'geo', 'nameHistory', 'blocked', 'blockedReason', 'blockedAt', 'blockedBy', 'blockedByUid', 'unblockedAt', 'unblockedBy'])
 && geoOk()
 && (!('blocked' in request.resource.data) || request.resource.data.blocked is bool)
 && (!('blockedReason' in request.resource.data) || (request.resource.data.blockedReason is string && request.resource.data.blockedReason.size() <= 200))
 && (!('blockedAt' in request.resource.data) || request.resource.data.blockedAt is string)
-&& (!('blockedBy' in request.resource.data) || (request.resource.data.blockedBy is string && request.resource.data.blockedBy.size() <= 80));
+&& (!('blockedBy' in request.resource.data) || (request.resource.data.blockedBy is string && request.resource.data.blockedBy.size() <= 80))
+// 0.14.362: حقول بلوك العميل تتكتب من صلاحية إشرافية بس (مفيش editCustomers في الملف؛
+// صلاحية تعديل العميل الحالية هي createTickets — والفني عنده createTickets، فمش صالحة للقفل).
+&& (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['blocked', 'blockedReason', 'blockedAt', 'blockedBy', 'blockedByUid', 'unblockedAt', 'unblockedBy'])
+    || isMainAdmin() || can('deleteTickets'));
 allow delete: if isMainAdmin();
 }
 match /roles/{roleId} {
@@ -870,9 +887,10 @@ allow read: if isMainAdmin()
 && techOpenOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data))
 || ((can('viewFinance') || can('viewMoneyReports') || can('editTickets')) && !isTechAccount());
 allow create, update: if isMainAdmin()
-|| (techOwnsOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data)
+|| ((techOwnsOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data)
 && techOpenOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data))
-|| (can('editTickets') && !isTechAccount());
+|| (can('editTickets') && !isTechAccount()))
+&& get(/databases/$(database)/documents/workOrders/$(ticketNo)).data.get('customerBlocked', false) != true;
 allow delete: if isMainAdmin();
 }
 match /orderCost/{ticketNo} {
@@ -882,9 +900,10 @@ allow read: if isMainAdmin()
 && techOpenOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data))
 || ((can('viewFinance') || can('viewProfit') || can('viewBuyPrice')) && !isTechAccount());
 allow create, update: if isMainAdmin()
-|| (techOwnsOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data)
+|| ((techOwnsOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data)
 && techOpenOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data))
-|| (can('editTickets') && !isTechAccount());
+|| (can('editTickets') && !isTechAccount()))
+&& get(/databases/$(database)/documents/workOrders/$(ticketNo)).data.get('customerBlocked', false) != true;
 allow delete: if isMainAdmin();
 }
 match /cashVouchers/{voucherId} {
