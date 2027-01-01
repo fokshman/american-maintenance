@@ -967,7 +967,7 @@ match /hrPunches/{punchId} {
     || (activeStaff() && resource.data.get('byUid', '') == request.auth.uid);
   allow create: if (isMainAdmin() || attManager()
       || (activeStaff() && request.resource.data.byUid == request.auth.uid))
-    && request.resource.data.keys().hasOnly(['employeeId','employeeCode','dateKey','at','kind','source','verifiedBy','flagged','flagReason','placeId','lat','lng','wifiOk','hasPhoto','byName','byUid','status','approvedBy','address','outOfZone','photo'])
+    && request.resource.data.keys().hasOnly(['employeeId','employeeCode','dateKey','at','kind','source','verifiedBy','flagged','flagReason','placeId','lat','lng','wifiOk','hasPhoto','byName','byUid','status','approvedBy','address','outOfZone','photo','accuracy','distanceMeters','locatedAt'])
     && request.resource.data.keys().hasAll(['employeeId','dateKey','at','kind','source','byUid'])
     && request.resource.data.employeeId is string && request.resource.data.employeeId.size() >= 1 && request.resource.data.employeeId.size() <= 60
     && request.resource.data.employeeCode is string && request.resource.data.employeeCode.size() <= 20
@@ -983,10 +983,14 @@ match /hrPunches/{punchId} {
     && request.resource.data.get('status', 'accepted') is string && request.resource.data.get('status', 'accepted') in ['accepted', 'pending', 'rejected']
     && request.resource.data.get('outOfZone', false) is bool
     && request.resource.data.get('address', '') is string && request.resource.data.get('address', '').size() <= 400
-    && request.resource.data.get('photo', '') is string && request.resource.data.get('photo', '').size() <= 400000;
+    && request.resource.data.get('photo', '') is string && request.resource.data.get('photo', '').size() <= 400000
+    && request.resource.data.get('accuracy', 0) is number
+    && request.resource.data.get('distanceMeters', 0) is number
+    && request.resource.data.get('locatedAt', '') is string && request.resource.data.get('locatedAt', '').size() <= 40;
   // البصمة ما بتتغيرش بعد كتابتها، إلا مراجعة المدير: تعليم للمراجعة أو فكّها.
   allow update: if attManager()
-    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['flagged', 'flagReason', 'verifiedBy', 'status', 'approvedBy']);
+    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['flagged', 'flagReason', 'verifiedBy', 'status', 'approvedBy', 'approvedAt', 'decisions'])
+    && request.resource.data.get('decisions', []) is list && request.resource.data.get('decisions', []).size() <= 50;
   allow delete: if isMainAdmin();
 }
 
@@ -1023,7 +1027,7 @@ match /hrSettings/{docId} {
   // 0.319 (قرار محمود ٢٩ ديسمبر): الموظف لازم يقرا مواعيد الشيفت عشان «حسابي» تحسب صح.
   allow read: if isMainAdmin() || attManager() || activeStaff();
   allow create, update: if attManager() && docId == 'general'
-    && request.resource.data.keys().hasOnly(['restDaysPerWeek','restWeekdays','leaveTypes','leaveBalanceDays','holidays','verifyPolicy','dayCutoffHour','monthDays','places','updatedAt','updatedBy'])
+    && request.resource.data.keys().hasOnly(['restDaysPerWeek','restWeekdays','leaveTypes','leaveBalanceDays','holidays','verifyPolicy','dayCutoffHour','monthDays','places','restWorkFactor','attendanceStart','approveAllPunches','updatedAt','updatedBy'])
     && request.resource.data.restDaysPerWeek is int && request.resource.data.restDaysPerWeek >= 0 && request.resource.data.restDaysPerWeek <= 2
     && request.resource.data.get('restWeekdays', []) is list && request.resource.data.get('restWeekdays', []).size() <= 2
     && request.resource.data.get('leaveTypes', {}) is map && request.resource.data.get('leaveTypes', {}).size() <= 10
@@ -1031,7 +1035,10 @@ match /hrSettings/{docId} {
     && request.resource.data.get('holidays', []) is list && request.resource.data.get('holidays', []).size() <= 100
     && request.resource.data.get('verifyPolicy', {}) is map && request.resource.data.get('verifyPolicy', {}).size() <= 10
     && request.resource.data.get('places', []) is list && request.resource.data.get('places', []).size() <= 20
-    && request.resource.data.get('dayCutoffHour', 6) is int && request.resource.data.get('dayCutoffHour', 6) >= 0 && request.resource.data.get('dayCutoffHour', 6) <= 12;
+    && request.resource.data.get('dayCutoffHour', 6) is int && request.resource.data.get('dayCutoffHour', 6) >= 0 && request.resource.data.get('dayCutoffHour', 6) <= 12
+    && request.resource.data.get('restWorkFactor', 2) is number && request.resource.data.get('restWorkFactor', 2) >= 1 && request.resource.data.get('restWorkFactor', 2) <= 5
+    && request.resource.data.get('attendanceStart', '') is string && request.resource.data.get('attendanceStart', '').size() <= 10
+    && request.resource.data.get('approveAllPunches', true) is bool;
   allow delete: if isMainAdmin();
 }
 
@@ -1101,8 +1108,12 @@ match /hrLeaves/{leaveId} {
   // 0.14.161: الإجازات في القسم الجديد — المعتمد بس اللي بيأثر على الحضور والأجر.
   allow read: if isMainAdmin() || attManager()
     || (activeStaff() && resource.data.get('byUid', '') == request.auth.uid);
-  allow create, update: if attManager()
-    && request.resource.data.keys().hasOnly(['employeeId','employeeCode','type','from','to','days','approved','note','byName','byUid','at'])
+  // 0.14.353 (طلب محمود ٤:٤٤ ص + مراجعة أمنية ٥:٠٦ ص): شرطين منفصلين للإنشاء —
+  //   • الإدارة: كل الحقول (طلب أو قرار).
+  //   • الموظف نفسه: حقول الطلب **بس**، بلا أي حقل قرار (مفيش rejected/paid/deductFrom/
+  //     approvedDays/decisionNote/decidedBy/decidedAt)، وapproved لازم false.
+  allow create: if attManager()
+    && request.resource.data.keys().hasOnly(['employeeId','employeeCode','type','from','to','days','approved','rejected','note','byName','byUid','at','reason','attachmentName','paid','deductFrom','approvedDays','decisionNote','decidedBy','decidedAt'])
     && request.resource.data.keys().hasAll(['employeeId','from','to','type','approved'])
     && request.resource.data.employeeId is string && request.resource.data.employeeId.size() >= 1 && request.resource.data.employeeId.size() <= 60
     && request.resource.data.type is string && request.resource.data.type in ['سنوية','مرضية','عارضة','بدون أجر']
@@ -1110,7 +1121,30 @@ match /hrLeaves/{leaveId} {
     && request.resource.data.to is string && request.resource.data.to.size() == 10
     && request.resource.data.days is int && request.resource.data.days >= 1 && request.resource.data.days <= 366
     && request.resource.data.approved is bool
-    && request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 300;
+    && request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 300
+    && request.resource.data.get('rejected', false) is bool
+    && request.resource.data.get('reason', '') is string && request.resource.data.get('reason', '').size() <= 300
+    && request.resource.data.get('attachmentName', '') is string && request.resource.data.get('attachmentName', '').size() <= 200
+    && request.resource.data.get('deductFrom', '') is string && request.resource.data.get('deductFrom', '').size() <= 20
+    && request.resource.data.get('approvedDays', 0) is int && request.resource.data.get('approvedDays', 0) >= 0 && request.resource.data.get('approvedDays', 0) <= 366
+    && request.resource.data.get('decisionNote', '') is string && request.resource.data.get('decisionNote', '').size() <= 300
+    && request.resource.data.get('decidedBy', '') is string && request.resource.data.get('decidedBy', '').size() <= 80
+    && request.resource.data.get('decidedAt', '') is string && request.resource.data.get('decidedAt', '').size() <= 40;
+  allow create: if activeStaff()
+    && request.resource.data.byUid == request.auth.uid
+    && request.resource.data.approved == false
+    && request.resource.data.keys().hasOnly(['employeeId','employeeCode','type','from','to','days','approved','note','byName','byUid','at','reason','attachmentName'])
+    && request.resource.data.keys().hasAll(['employeeId','from','to','type','approved'])
+    && request.resource.data.employeeId is string && request.resource.data.employeeId.size() >= 1 && request.resource.data.employeeId.size() <= 60
+    && request.resource.data.type is string && request.resource.data.type in ['سنوية','مرضية','عارضة','بدون أجر']
+    && request.resource.data.from is string && request.resource.data.from.size() == 10
+    && request.resource.data.to is string && request.resource.data.to.size() == 10
+    && request.resource.data.days is int && request.resource.data.days >= 1 && request.resource.data.days <= 366
+    && request.resource.data.get('note', '') is string && request.resource.data.get('note', '').size() <= 300
+    && request.resource.data.get('reason', '') is string && request.resource.data.get('reason', '').size() <= 300
+    && request.resource.data.get('attachmentName', '') is string && request.resource.data.get('attachmentName', '').size() <= 200;
+  allow update: if attManager()
+    && request.resource.data.keys().hasOnly(['employeeId','employeeCode','type','from','to','days','approved','rejected','note','byName','byUid','at','reason','attachmentName','paid','deductFrom','approvedDays','decisionNote','decidedBy','decidedAt']);
   allow delete: if isMainAdmin();
 }
 
