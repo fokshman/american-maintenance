@@ -26,7 +26,8 @@ return signedIn() && !isMainAdmin()
 && exists(/databases/$(database)/documents/users/$(request.auth.uid))
 && profile().active == true
 && profile().role == 'branch'
-&& request.auth.token.email == profile().username + '@staff.american2026.invalid'
+&& (request.auth.token.email == profile().username + '@staff.american2026.invalid'
+|| request.auth.token.email.matches('(?i)' + profile().username + '@staff\\.american2026\\.invalid'))
 && profile().displayName is string
 && profile().branchId is string
 && profile().branchId.size() > 0;
