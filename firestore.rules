@@ -183,7 +183,7 @@ allow create: if isMainAdmin() || (can('createTickets')
 && request.resource.data.get('createdByEmail', request.auth.token.email) == request.auth.token.email
 && request.resource.data.lastEditedBy == profile().displayName
 && request.resource.data.updatedBy == request.auth.uid);
-allow update: if reasonOk(resource.data, request.resource.data) && (isMainAdmin() || (can('editTickets')
+allow update: if reasonOk(resource.data, request.resource.data) && (isMainAdmin() || (can('editTickets') && (!isTechAccount() || (techOwnsOrder(resource.data) && techOpenOrder(resource.data)))
 && resource.data.branchId == profile().branchId
 && request.resource.data.branchId == resource.data.branchId
 && request.resource.data.createdBranchId == resource.data.createdBranchId
@@ -211,7 +211,7 @@ allow update: if reasonOk(resource.data, request.resource.data) && (isMainAdmin(
 && request.resource.data.get('technicianUid', '') == resource.data.get('technicianUid', '')
 && request.resource.data.get('technician', '') == resource.data.get('technician', '')
 && request.resource.data.lastEditedBy == profile().displayName
-&& request.resource.data.updatedBy == request.auth.uid) || (techOwnsOrder(resource.data)
+&& request.resource.data.updatedBy == request.auth.uid) || (techOwnsOrder(resource.data) && techOpenOrder(resource.data)
 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['techState', 'techClosed', 'techNote', 'techUpdatedAt', 'status', 'statusHistory', 'updated', 'lastEditedBy', 'updatedBy',
 // 0.14.328: التسليم من حساب الفني — نفس حقول deliverDevice (devices.dart:401-436)
 'devices', 'labor', 'parts', 'partsCost', 'techPay', 'cost', 'statusReason', 'deliveredAt', 'deliveredBy'])
@@ -266,7 +266,10 @@ allow delete: if isMainAdmin() || (can('editTickets')
 match /finance/{docId} {
 allow read: if isMainAdmin() || (can('viewFinance')
 && get(/databases/$(database)/documents/workOrders/$(orderId)).data.branchId == profile().branchId);
-allow write: if isMainAdmin() || (can('editTickets')
+allow write: if isMainAdmin()
+|| (techOwnsOrder(get(/databases/$(database)/documents/workOrders/$(orderId)).data)
+&& techOpenOrder(get(/databases/$(database)/documents/workOrders/$(orderId)).data))
+|| (can('editTickets') && !isTechAccount()
 && get(/databases/$(database)/documents/workOrders/$(orderId)).data.branchId == profile().branchId);
 }
 }
@@ -860,13 +863,28 @@ match /attHolidays/{holidayId} {
 }
 
 match /orderMoney/{ticketNo} {
-allow read: if isMainAdmin() || ((can('viewFinance') || can('viewMoneyReports') || can('editTickets')) && !isTechAccount());
-allow create, update: if isMainAdmin() || can('editTickets');
+// 0.14.358 (قرار محمود ٩:١١ م): البلاغ المفتوح — الفني زي الإدارة بفلوسه وتحصيله، على بلاغه هو بس.
+// البلاغ المقفول: مفيش أي وصول للفني (لا قراءة فلوس ولا كتابة).
+allow read: if isMainAdmin()
+|| (techOwnsOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data)
+&& techOpenOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data))
+|| ((can('viewFinance') || can('viewMoneyReports') || can('editTickets')) && !isTechAccount());
+allow create, update: if isMainAdmin()
+|| (techOwnsOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data)
+&& techOpenOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data))
+|| (can('editTickets') && !isTechAccount());
 allow delete: if isMainAdmin();
 }
 match /orderCost/{ticketNo} {
-allow read: if isMainAdmin() || ((can('viewFinance') || can('viewProfit') || can('viewBuyPrice')) && !isTechAccount());
-allow create, update: if isMainAdmin() || can('editTickets');
+// 0.14.358: نفس قاعدة البلاغ المفتوح — الفني على بلاغه المفتوح بس.
+allow read: if isMainAdmin()
+|| (techOwnsOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data)
+&& techOpenOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data))
+|| ((can('viewFinance') || can('viewProfit') || can('viewBuyPrice')) && !isTechAccount());
+allow create, update: if isMainAdmin()
+|| (techOwnsOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data)
+&& techOpenOrder(get(/databases/$(database)/documents/workOrders/$(ticketNo)).data))
+|| (can('editTickets') && !isTechAccount());
 allow delete: if isMainAdmin();
 }
 match /cashVouchers/{voucherId} {
